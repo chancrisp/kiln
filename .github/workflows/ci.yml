@@ -71,6 +71,13 @@ jobs:
             if ($out -notmatch '1 passed') { throw "The Media Foundation probe did not report a pass." }
             $has = $out -match 'aac_enc: true'
           }
+          # A Windows Server image can have the codecs but not Windows'
+          # Dolby Digital (AC-3) encoder: the pairs that write AC3, or read
+          # the AC3 sample written with it, are then skipped.
+          if ($has -and $out -match 'ac3_enc: false') {
+            "KILN_CI_NO_AC3_ENC=1" | Out-File -FilePath $env:GITHUB_ENV -Append
+            "::warning::No AC-3 encoder in Windows on this runner. The AC3 pairs are skipped."
+          }
           if ($has) {
             "Media Foundation codecs found."
           } else {

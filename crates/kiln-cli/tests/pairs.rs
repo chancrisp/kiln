@@ -155,9 +155,17 @@ fn run_pairs(pairs: Vec<(String, String)>, envs: &[(&str, &str)]) {
     if std::env::var_os("KILN_CI_NO_MF").is_some_and(|v| v == "1") {
         lacking.push("Needs Windows' Media Feature Pack, which isn't installed.");
     }
+    // A server image without Windows' Dolby Digital encoder
+    // (KILN_CI_NO_AC3_ENC=1) can't write AC3, and doesn't read the AC3
+    // sample either.
+    let no_ac3 = std::env::var_os("KILN_CI_NO_AC3_ENC").is_some_and(|v| v == "1");
+    let ac3_pair = |f: &str| {
+        (f.starts_with("ac3 -> ") || f.contains(" -> ac3:"))
+            && f.contains("Needs Windows' Media Feature Pack, which isn't installed.")
+    };
     let (skipped, mut failures): (Vec<String>, Vec<String>) = failures
         .into_iter()
-        .partition(|f| lacking.iter().any(|m| f.contains(m)));
+        .partition(|f| lacking.iter().any(|m| f.contains(m)) || (no_ac3 && ac3_pair(f)));
     if !skipped.is_empty() {
         eprintln!(
             "pairs: {} skipped, as this runner lacks what they need:",
