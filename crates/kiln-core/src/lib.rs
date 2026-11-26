@@ -14,6 +14,7 @@ mod budget;
 mod calibre;
 mod check;
 pub mod converter;
+mod doc;
 pub mod error;
 pub mod facts;
 pub mod ffmpeg;
@@ -45,6 +46,7 @@ pub use audio::AudioConverter;
 pub use calibre::{find_installed as find_calibre, CalibreConverter};
 pub use check::{check_file, content_is_wrong, signature_fits, FileCheck};
 pub use converter::{CancelToken, Context, Converter, Engines, Options, Progress, Request};
+pub use doc::DocConverter;
 pub use error::{is_disk_full, Error, Result};
 pub use facts::{inspect, Bars, Facts, Look, PdfFacts, Picture};
 pub use ffmpeg::FfmpegConverter;
@@ -62,7 +64,8 @@ pub use held::{
     Recovered, Report, StaleRun, DISCARD_NAME, KILN_RESULTS, SOURCES_NAME,
 };
 pub use job::{
-    first_of_tracks, sweep_stale_jobs, Availability, Kiln, KEEPS_TEXT_ONLY, NO_SUBTITLES,
+    first_of_tracks, sweep_stale_jobs, Availability, Kiln, KEEPS_TEXT_ONLY, KEEPS_VALUES_ONLY,
+    NO_SUBTITLES,
 };
 pub use libreoffice::{find_installed as find_libreoffice, LibreOfficeConverter};
 pub use names::describe_format;
@@ -74,7 +77,7 @@ pub use plain::{
 pub use process::{current_path, find_on_path};
 pub use quality::{Knob, Limit, MediaInfo, Preset, Quality};
 pub use raster::ImageConverter;
-pub use registry::{Format, Kind, Registry};
+pub use registry::{Format, Kind, Registry, Step};
 pub use runner::{JobError, JobEvent, JobId, JobKind, Runner};
 pub use suggest::{about, suggest, Offered, Suggested, Suggestion, Suggestions};
 pub use threads::{spawn_parser, spawn_worker, PARSER_STACK};

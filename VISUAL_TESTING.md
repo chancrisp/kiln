@@ -45,7 +45,7 @@ first, and off afterwards.
 - [ ] A converting row reads `Converting to MP4` over a progress bar with its percentage and **Cancel** at the right. A bar with no percentage runs across and back to the start again; with Animation effects off it stands still in the middle.
 - [ ] A finished row has a checkmark, `Saved as name.mp4 · 31 MB → 9.6 MB, 69% smaller` and **Show in folder**.
 - [ ] A failed row says what happened in one line, has **Show details**, and **Retry** only where trying again can help. Hovering a line cut short shows it whole.
-- [ ] The footer reads `Working on 1 file.` or `Working on 3 files.` while files convert, and has **Add files**, **Save all (n)** while results wait, **Clear list** and **Convert** in the accent. With the side pane showing it reads `Convert to JPG` (the pane's outlined format) and converts at once, and `Convert 5 files to JPG` with several selected; with the pane folded it reads `Convert` and opens the list of formats above the footer. Enter on the list does the same. A result or an alert goes after five seconds or at the next selection change.
+- [ ] The footer reads `Working on 1 file.` or `Working on 3 files.` while files convert, and has **Add files**, **Save all (n)** while results wait, **Clear list** and **Convert…** in the accent (`Convert 5 files…` with several selected). It always opens the list of formats and tools, with the pane showing or folded, and never converts by itself. Enter on the list does the same. A result or an alert goes after five seconds or at the next selection change.
 - [ ] The right-click menu, the Menu key and Shift+F10 open a Fluent menu in the window: **Convert to…**, **Tools…** or **Make smaller**, **Save…**, **Open**, **Cancel**, **Retry**, **Show in folder**, **Copy path**, **Remove from list**. Up, Down, Home, End, Enter and Esc work, and a click off it closes it.
 - [ ] Files of kinds that share no format give an InfoBar at the top of the list: `3 files added. They don't share a format, so pick one file or one kind at a time.` It is in the Tab order, its Dismiss works from the keyboard, and Narrator reads it as it shows.
 - [ ] A file in a format that is already the target reads `Already JPG`; one that can't become it reads `Can't become WEBP`.
@@ -53,26 +53,26 @@ first, and off afterwards.
 ## The side pane
 
 - [ ] In a window 760 DIPs wide or more, the side pane is beside the list, 320 to 400 DIPs wide as the window widens; narrower, it folds away.
-- [ ] One file: its picture, name in Subtitle, what it is, its size and folder, then **Convert to** with up to five formats, each with what it is for and its estimate, **Make smaller** first where it applies, then **More formats and tools**.
+- [ ] One file: its picture, name in Subtitle, what it is, its size and folder, then **Convert to** and one list that fills the rest of the pane: the suggestion first and outlined, the common formats, **Other formats**, then **Tools** (Make smaller first there unless it is the suggestion), each format with what it is for and its estimate. It scrolls with the wheel and the keys, with a divider where it is cut; formats with settings have a gear **Options** button at the row's right edge. At 880×600 the picture goes first, then the facts, and at least three rows stay.
 - [ ] Converting: the percentage in Title, a progress bar, `About 40 sec left` and **Cancel**.
 - [ ] Finished: a success InfoBar (`Saved`, or `Converted, not saved yet`) with **Show in folder** or **Save**, and **Open**, then **Convert again**.
 - [ ] Failed: the picture, the name, then a critical InfoBar with what happened, **Retry** where it can help and **Show details** (Remove from list is in the row menu and on Delete).
 - [ ] A long file name takes a second line of the title. Facts are 20 DIPs apart with their values in one column. Format codes are in one style (14 DIPs, Semibold, tracked) with what each is for starting in one column. Two files' and three files' pictures stand in the same block, 12 DIPs in from each side.
 
-## The wheel
+## A drop and the list of formats
 
-- [ ] A plain drop of files of one kind opens the format wheel where they landed, over a 20% shade of the window. Esc closes it and the files stay listed.
-- [ ] One flat ring: 2-DIP gaps, each format's code on its segment, Make smaller and More as a glyph over a caption, the kind as a thin arc inside the outer edge. The lit segment is solid jade with its code readable.
-- [ ] The hub shows the file's thumbnail (or its kind's glyph), `JPG → PNG` and the estimate, or `Pick a format`.
-- [ ] It opens with a short fade as it grows from 92%; nothing turns, springs or glows. With Animation effects off it is there at once.
-- [ ] Picking a format converts at once. Tab on a lit format, or **Options…** in More, opens the options dialog first. A held Enter picks nothing until it is pressed again.
-- [ ] More opens a list beside the ring, 360 DIPs wide, with each kind's formats under its heading (**Photos**, **Video**, **Sound**), each with what it is for over at most two lines, then the tools with their glyphs (**Remove location data** has a map pin). Its height is a whole number of rows with a scroll indicator showing at rest where it goes on, and **Options for JPG…** (the code of the lit format, else the suggested one, else the first with settings; the row is left out when no format has any) stays at the bottom under a rule and always opens that format's options. Up, Down, Enter, Esc and Left work in it, and the wheel scrolls it. In a window under 760 DIPs the footer's **Convert**, and in a wider one the pane's **More formats and tools** and the row menu's **Convert to…**, open the same list with no ring, to the left of the pane, never over it. The code column and the words match the side pane's rows.
-- [ ] The wheel stays inside the window near every edge and corner.
+- [ ] A plain drop of files lists them and selects the new ones, with their formats in the side pane; nothing opens over them. A drop of a file already listed selects it. UI Automation says `Added 2 files`, and the footer shows `Added 2 files.` for three seconds before `2 selected`.
+- [ ] With LibreOffice missing, a DOCX's pane lists PDF greyed after the other formats, its words `Needs LibreOffice`; a click and the keys pass it by, Narrator reads it as unavailable, and **Get LibreOffice** under the list opens its download page. With LibreOffice there, PDF is an ordinary row.
+- [ ] A JPG, a PNG and a HEIC selected: only formats all three can become; the PNG row says `1 file is already PNG`, and converting to PNG leaves the PNG alone. A photo and a video selected: `Select one kind to convert` over `Select the photo` and `Select the video`, filling the pane.
+- [ ] With the side pane showing, the footer has no Convert button. Narrower than 760 DIPs, with the pane folded, it has **Convert…**, whatever is suggested.
+- [ ] With the pane showing, Enter, Ctrl+Enter and the row menu's **Convert to…** and **Tools…** put the keyboard on the pane's list (its first format, or its first tool). With the pane folded, the footer's **Convert…**, the row menu's **Convert to…** and **Tools…**, and Ctrl+Enter open one list, 360 DIPs wide, to the left of the pane, never over it, with each kind's formats under its heading (**Photos**, **Video**, **Sound**), each with what it is for over at most two lines, then the tools with their glyphs (**Remove location data** has a map pin). Its height is a whole number of rows with a scroll indicator showing at rest where it goes on, and **Options for JPG…** (the code of the lit format, else the suggested one, else the first with settings; the row is left out when no format has any) stays at the bottom under a rule and always opens that format's options. Up, Down, Enter, Esc and Left work in it, and the mouse wheel scrolls it. The code column and the words match the side pane's rows.
+- [ ] Picking a format converts at once. A held Enter picks nothing until it is pressed again.
+- [ ] No ring is ever drawn inside the window.
 
 ## The drag-wheel
 
 - [ ] It is off in a fresh settings file. A `settings.toml` that had it on shows, once, `The drag-wheel is now off. You can turn it back on in Settings.` at the top of the window.
-- [ ] Turned on in Settings > Drag-wheel, dragging a file anywhere in Windows and tapping Shift opens the same ring under the pointer. A drop on a format converts at once and saves next to the original (or in the folder chosen in Settings); a drop on Make smaller brings Kiln forward on its dialog.
+- [ ] Turned on in Settings > Drag-wheel, dragging a file anywhere in Windows and tapping Shift opens a ring of formats under the pointer. A drop on a format converts at once and saves next to the original (or in the folder chosen in Settings); a drop on Make smaller brings Kiln forward on its dialog.
 - [ ] While it is on, closing the window leaves Kiln in the notification area, and Task Manager lists Kiln under Startup apps. Turned off, the Startup entry goes and closing the window quits.
 - [ ] Signed out and in again with it on, Kiln starts in the notification area with no window shown, and the drag-wheel works.
 - [ ] The notification area icon's menu reads **Open Kiln**, **Drag-wheel** (checked) and **Quit Kiln**.
@@ -108,7 +108,7 @@ Every dialog fades in and settles over 250 ms (at once with Animation effects of
 ## Themes, contrast and motion
 
 - [ ] Kiln follows the Windows app mode as it changes, and Settings > Appearance's Light and Dark override it.
-- [ ] Under High Contrast Black and White (Settings > Accessibility > Contrast themes): no Mica, no alpha and no shadows; every control and card has a 1-DIP edge; selection and the lit wheel segment use the theme's highlight; links use its hyperlink colour. Turning a contrast theme on and off while Kiln runs redraws it at once.
+- [ ] Under High Contrast Black and White (Settings > Accessibility > Contrast themes): no Mica, no alpha and no shadows; every control and card has a 1-DIP edge; selection and the drag-wheel's lit segment use the theme's highlight; links use its hyperlink colour. Turning a contrast theme on and off while Kiln runs redraws it at once.
 - [ ] With Animation effects off (Settings > Accessibility > Visual effects) nothing moves, and nothing is lost: every state still shows.
 - [ ] Text is never pure white on pure black or pure black on pure white outside a contrast theme.
 

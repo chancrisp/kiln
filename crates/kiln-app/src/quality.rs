@@ -13,7 +13,7 @@ use crate::settings::Retired;
 /// The quality each kind of result gets unless a conversion's options say
 /// otherwise. Kept in settings.toml under `[quality]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct QualityDefaults {
     #[serde(with = "preset_text")]
     pub video: Preset,
@@ -58,6 +58,37 @@ impl QualityDefaults {
             && [self.resolution, self.image_size]
                 .iter()
                 .all(|l| !matches!(l, Limit::Max(0)))
+    }
+
+    /// Bring each value a hand-edited file may hold outside what the
+    /// controls offer into range, alone: a page DPI or sound bitrate to the
+    /// nearest one allowed, a size limit of 0 back to Original (its name
+    /// added to `reset`). Returns each moved key with the value it has now.
+    pub fn bring_into_range(&mut self, reset: &mut Vec<String>) -> Vec<(String, String)> {
+        let mut moved = Vec::new();
+        let dpi = self.page_dpi.clamp(36, 600);
+        if dpi != self.page_dpi {
+            self.page_dpi = dpi;
+            moved.push(("quality.page_dpi".to_owned(), dpi.to_string()));
+        }
+        if let Some(k) = self.audio_kbps {
+            let kbps = k.clamp(32, 640);
+            if kbps != k {
+                self.audio_kbps = Some(kbps);
+                moved.push(("quality.audio_kbps".to_owned(), kbps.to_string()));
+            }
+        }
+        for (name, limit) in [
+            ("quality.resolution", &mut self.resolution),
+            ("quality.image_size", &mut self.image_size),
+        ] {
+            if matches!(limit, Limit::Max(0)) {
+                *limit = Limit::Original;
+                reset.push(name.to_owned());
+            }
+        }
+        debug_assert!(self.is_valid());
+        moved
     }
 
     /// The quality for converting `from` to `to`.
@@ -419,25 +450,34 @@ pub fn source_line(names: &[String], bytes: u64, info: Option<&MediaInfo>) -> St
     parts.join(crate::model::DETAIL_SEPARATOR)
 }
 
-/// The sheet's footer: the result's size and a rough file size, where a
-/// file size can be told. "1280 × 720 · About 48 MB". Empty without an
+/// The result card's size line (S-3): a rough file size, "About 48 MB",
+/// rounded as the side pane rounds its estimates. Empty without an
 /// estimate, so the card is left out.
-pub fn result_line(from: &Format, to: &Format, quality: &Quality, infos: &[MediaInfo]) -> String {
-    let mut parts = vec![];
-    if let [one] = infos {
-        if let Some((w, h)) = result_size(from, to, quality, one) {
-            parts.push(format!("{w} × {h}"));
-        }
-    }
+pub fn result_line(to: &Format, quality: &Quality, infos: &[MediaInfo]) -> String {
     let each: Vec<Option<u64>> = infos.iter().map(|i| q::estimate(to, quality, i)).collect();
-    // A card is for an estimate: with no size to give, a lone picture size
-    // has no card.
     if each.is_empty() || !each.iter().all(Option::is_some) {
         return String::new();
     }
     let total: u64 = each.into_iter().flatten().sum();
-    parts.push(format!("About {}", human_size(total.max(1000))));
-    parts.join(crate::model::DETAIL_SEPARATOR)
+    format!("About {}", kiln_core::about(total.max(1000)))
+}
+
+/// The result card's picture words, for one file whose picture size is
+/// known: "Keeps 1920 × 1080." or "Becomes 1280 × 720." `None` otherwise.
+pub fn picture_words(
+    from: &Format,
+    to: &Format,
+    quality: &Quality,
+    infos: &[MediaInfo],
+) -> Option<String> {
+    let [one] = infos else {
+        return None;
+    };
+    let (w, h) = result_size(from, to, quality, one)?;
+    let same = one.width == Some(w) && one.height == Some(h)
+        || one.width == Some(h) && one.height == Some(w);
+    let verb = if same { "Keeps" } else { "Becomes" };
+    Some(format!("{verb} {w} × {h}."))
 }
 
 /// "29.97" or "30".
@@ -779,11 +819,16 @@ mod tests {
             size: Limit::Max(720),
             ..Quality::default()
         };
-        let line = result_line(&f("mov"), &f("mp4"), &q, &[i]);
-        assert!(line.starts_with("1280 × 720 · About "), "{line}");
+        let line = result_line(&f("mp4"), &q, std::slice::from_ref(&i));
+        assert!(line.starts_with("About "), "{line}");
         assert!(line.ends_with(" MB"), "{line}");
+        // The picture is the card's second line.
+        assert_eq!(
+            picture_words(&f("mov"), &f("mp4"), &q, &[i]).as_deref(),
+            Some("Becomes 1280 × 720.")
+        );
         // No estimate for a document; nothing at all to say.
-        assert_eq!(result_line(&f("docx"), &f("pdf"), &q, &[]), "");
+        assert_eq!(result_line(&f("pdf"), &q, &[]), "");
         // a picture's size with no file size to go with it is not an
         // estimate, so it has no card either.
         let still = MediaInfo {
@@ -791,7 +836,13 @@ mod tests {
             height: Some(2000),
             ..MediaInfo::default()
         };
-        assert_eq!(result_line(&f("png"), &f("jpg"), &q, &[still]), "");
+        assert_eq!(result_line(&f("jpg"), &q, std::slice::from_ref(&still)), "");
+        // A photo kept at its size says so.
+        let keep = Quality::default();
+        assert_eq!(
+            picture_words(&f("png"), &f("jpg"), &keep, &[still]).as_deref(),
+            Some("Keeps 3000 × 2000.")
+        );
         assert_eq!(clock(3729.0), "1:02:09");
     }
 
@@ -809,14 +860,16 @@ mod tests {
         let mut q = QualityDefaults::default().quality_for(&f("mov"), &f("mp4"));
         let mut s = VideoSheet::opened(VideoTarget::Mp4, &phone, &mut q);
         // Copied: upright, and the size the slider gives.
-        let line = result_line(&f("mov"), &f("mp4"), &q, std::slice::from_ref(&phone));
-        assert!(line.starts_with("1080 × 1920 · About "), "{line}");
+        let picture =
+            |q: &Quality| picture_words(&f("mov"), &f("mp4"), q, std::slice::from_ref(&phone));
+        assert_eq!(picture(&q).as_deref(), Some("Keeps 1080 × 1920."));
         // 720p under Advanced: the short side, upright, in both places.
         s.step_field(TuneField::Resolution, 1, &phone);
         s.carry(&mut q);
-        let line = result_line(&f("mov"), &f("mp4"), &q, std::slice::from_ref(&phone));
-        let size = human_size(s.estimate_bytes(&phone).unwrap().max(1000));
-        assert_eq!(line, format!("720 × 1280 · About {size}"));
+        let line = result_line(&f("mp4"), &q, std::slice::from_ref(&phone));
+        let size = kiln_core::about(s.estimate_bytes(&phone).unwrap().max(1000));
+        assert_eq!(line, format!("About {size}"));
+        assert_eq!(picture(&q).as_deref(), Some("Becomes 720 × 1280."));
         assert!(s.value_text(&phone).ends_with(&format!(" · about {size}")));
     }
 
@@ -832,7 +885,7 @@ mod tests {
             q.audio = s.to_tune();
             let slider = s.value_text(info);
             let slider = slider.rsplit(" · about ").next().unwrap().to_owned();
-            let footer = result_line(&f("flac"), &f(ext), &q, std::slice::from_ref(info));
+            let footer = result_line(&f(ext), &q, std::slice::from_ref(info));
             (s.field_value(field), slider, footer)
         };
         let hi_res = MediaInfo {

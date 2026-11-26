@@ -66,7 +66,7 @@ fn program_in(data: &str) -> &str {
 }
 
 /// Paths compared as Windows does: case doesn't matter, and `/` is `\`.
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     let norm = |s: &str| s.replace('/', "\\").to_lowercase();
     norm(a) == norm(b)
 }
@@ -165,6 +165,39 @@ pub fn remove_if_ours(store: &dyn RunStore, exe: &Path) -> io::Result<bool> {
         }
         _ => Ok(false),
     }
+}
+
+/// Point the Run value at `exe` when it names another `kiln-app.exe`: the
+/// same file name in another folder, which a Kiln that took over from that
+/// copy is the successor of. True when it was written. A value that names
+/// anything else is left alone, and so is none: the entry is never made
+/// here.
+pub fn repoint_to(store: &dyn RunStore, exe: &Path) -> io::Result<bool> {
+    match store.read()? {
+        Some(data) if names_another_copy(&data, exe) => {
+            store.write(&run_value(exe))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether the Run value's `data` starts a program with `exe`'s file name
+/// in a folder other than `exe`'s.
+fn names_another_copy(data: &str, exe: &Path) -> bool {
+    let program = program_in(data);
+    let name = |p: &str| {
+        p.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    };
+    let mine = exe.to_string_lossy();
+    // A bare name has no folder to tell it from this one.
+    program.contains(['\\', '/'])
+        && !name(program).is_empty()
+        && name(program) == name(&mine)
+        && !same_path(program, &mine)
 }
 
 /// The Run value in memory, for tests. Clones share the value.
@@ -861,6 +894,44 @@ mod tests {
         a.follow(true);
         assert!(a.finish(Duration::from_secs(10)));
         assert_eq!(store.value(), Some(run_value(&exe())));
+    }
+
+    #[test]
+    fn a_takeover_repoints_the_value_only_from_another_kiln() {
+        let mine = exe();
+        let theirs = Path::new(r"D:\Old\Kiln\kiln-app.exe");
+        // Another folder's kiln-app.exe: now this one's, whatever its case
+        // or quoting.
+        for data in [
+            run_value(theirs),
+            r"d:\old\kiln\KILN-APP.EXE --background".to_owned(),
+            r#""D:\Old\Kiln\kiln-app.exe""#.to_owned(),
+            "D:/Old/Kiln/kiln-app.exe --background".to_owned(),
+        ] {
+            let store = MemoryRun::holding(&data);
+            assert!(repoint_to(&store, &mine).unwrap(), "{data}");
+            assert_eq!(store.value(), Some(run_value(&mine)), "{data}");
+            // Again: it is this one's now, and nothing is written.
+            assert!(!repoint_to(&store, &mine).unwrap(), "{data}");
+        }
+        // Anything else is left as it is.
+        for data in [
+            r#""C:\Tools\other.exe" --background"#,
+            r#""D:\Old\Kiln\kiln.exe" --background"#,
+            r#""D:\Old\Kiln\kiln-app.exe.old" --background"#,
+            r"C:\Program Files\Kiln\kiln-app.exe --background",
+            "",
+            "\"\"",
+            "kiln-app.exe",
+        ] {
+            let store = MemoryRun::holding(data);
+            assert!(!repoint_to(&store, &mine).unwrap(), "{data:?}");
+            assert_eq!(store.value().as_deref(), Some(data), "{data:?}");
+        }
+        // No entry: none is made.
+        let none = MemoryRun::default();
+        assert!(!repoint_to(&none, &mine).unwrap());
+        assert_eq!(none.value(), None);
     }
 
     #[test]

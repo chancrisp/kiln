@@ -162,6 +162,23 @@ pub fn taskbar_created() -> u32 {
     *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
+/// The message Windows sends the window when its taskbar button is made:
+/// when the window is first shown, shown again after hiding, and after
+/// Explorer restarts. A progress state set on the old button is gone, so
+/// it is set again on this.
+pub fn taskbar_button_created() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) })
+}
+
+/// Let `TaskbarButtonCreated` reach `hwnd` even when Kiln runs as
+/// administrator and Explorer doesn't.
+pub fn hear_taskbar_button(hwnd: HWND) {
+    unsafe {
+        let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_button_created(), MSGFLT_ALLOW, None);
+    }
+}
+
 /// Kiln's icon at the small icon size. Shared: Windows keeps it, and it is
 /// never destroyed. Null when the module has no icon, as in a test binary.
 pub fn small_icon() -> HICON {
@@ -441,5 +458,13 @@ mod tests {
         let id = taskbar_created();
         assert!((0xC000..=0xFFFF).contains(&id), "{id:#x}");
         assert_eq!(taskbar_created(), id);
+    }
+
+    #[test]
+    fn taskbar_button_created_is_its_own_registered_message() {
+        let id = taskbar_button_created();
+        assert!((0xC000..=0xFFFF).contains(&id), "{id:#x}");
+        assert_eq!(taskbar_button_created(), id);
+        assert_ne!(id, taskbar_created());
     }
 }

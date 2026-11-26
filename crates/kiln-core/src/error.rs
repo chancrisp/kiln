@@ -45,6 +45,21 @@ pub enum Error {
     #[error("Couldn't read the image in {}: {reason}", path.display())]
     Decode { path: PathBuf, reason: String },
 
+    /// A document or workbook Kiln's own engine couldn't read. `unsupported`
+    /// says the file is fine but uses something Kiln doesn't read, rather
+    /// than being damaged. The message names the file, never its folder.
+    #[error("Couldn't read {}: {reason}", file_name(path))]
+    Unreadable {
+        path: PathBuf,
+        reason: String,
+        unsupported: bool,
+    },
+
+    /// A document or workbook locked by a password or by copy protection.
+    /// `code` is its type, such as "DOCX".
+    #[error("{}", crate::plain::protected(code))]
+    Protected { code: String },
+
     #[error("Couldn't write the {code}: {reason}")]
     Encode { code: String, reason: String },
 
@@ -143,6 +158,14 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The name of the file at `path`, without its folder.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
 
 /// What [`Error::EngineMissing`] says.
 fn engine_missing(engine: &str) -> String {

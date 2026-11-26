@@ -628,15 +628,28 @@ impl App {
                     self.focused_button(),
                     shift,
                     true,
-                    self.convert_block().is_none(),
+                    self.convert_rect().is_some() && self.convert_block().is_none(),
                     self.top_info_bar().and_then(|b| b.dismiss).is_some(),
                     self.credit().is_some(),
                     &inspector,
                 )
             };
             self.files.keyboard_used();
+            // A row of the side pane's list the keyboard came to shows
+            // whole.
+            if let Some(FocusButton::Inspector(c)) = self.button_focus {
+                self.panel_keep_in_view(c);
+            }
             self.invalidate();
             return Reply::Taken;
+        }
+        // On a row of the side pane's list the arrows, Page Up, Page Down,
+        // Home and End move through the list.
+        if let Some(FocusButton::Inspector(c)) = self.focused_button() {
+            if !ctrl && !alt && self.pane_list_key(c, key) {
+                self.files.keyboard_used();
+                return Reply::Taken;
+            }
         }
         if let Some(b) = self.focused_button() {
             match key {
@@ -685,7 +698,7 @@ impl App {
                 VK_DELETE | VK_BACK => self.remove_selected(),
                 // Enter does what the footer's Convert does; with Ctrl, the
                 // tools wheel opens.
-                VK_RETURN if ctrl => self.open_wheel_for_selection(WheelKind::Tools),
+                VK_RETURN if ctrl => self.open_list_for_selection(WheelKind::Tools),
                 VK_RETURN => self.convert_selection(true),
                 VK_OEM_COMMA if ctrl => self.open_settings(),
                 VK_Z if ctrl => self.undo_remove(),

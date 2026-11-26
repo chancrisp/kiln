@@ -843,14 +843,17 @@ impl Draw<'_> {
             disabled: !v.convert_enabled,
             ..lit_of(FocusButton::Convert)
         };
-        self.fl_button(
-            ButtonKind::Accent,
-            &row.convert,
-            v.convert_label,
-            None,
-            lit,
-            f,
-        )?;
+        // With the side pane showing there is no Convert.
+        if row.convert.w > 0.0 {
+            self.fl_button(
+                ButtonKind::Accent,
+                &row.convert,
+                v.convert_label,
+                None,
+                lit,
+                f,
+            )?;
+        }
         Ok(())
     }
 }

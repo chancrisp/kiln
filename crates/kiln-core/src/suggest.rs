@@ -62,6 +62,9 @@ const SUBTITLE: &[&str] = &["ass", "vtt"];
 const LARGE_BITRATE: f64 = 8_000_000.0;
 /// Video over this many bytes is large whatever its length.
 const LARGE_BYTES: u64 = 500_000_000;
+/// A JPG over this many bytes is large to share: more than most sites and
+/// chat apps take as it is, or than a phone needs to show it.
+const LARGE_PHOTO: u64 = 2_000_000;
 
 /// Why a suggestion is made, before any number is put in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +74,8 @@ enum Reason {
     Saving(&'static str),
     Photo,
     Smaller,
+    /// A JPG large to share.
+    LargePhoto,
 }
 
 impl Reason {
@@ -86,6 +91,10 @@ impl Reason {
                 format!("Large for its length. About {} after.", about(bytes))
             }
             (Reason::Smaller, None) => "Large for its length.".to_string(),
+            (Reason::LargePhoto, Some(bytes)) => {
+                format!("A large photo to share. About {} after.", about(bytes))
+            }
+            (Reason::LargePhoto, None) => "A large photo to share.".to_string(),
         }
     }
 
@@ -190,6 +199,17 @@ fn worth_compressing(f: &Facts) -> bool {
     is_large_video(f) && f.compressed.is_none_or(|c| clearly_smaller(c, f.bytes))
 }
 
+/// A JPG large to share whose smaller size, when known, is clearly
+/// smaller. A JPG has no conversion to suggest (it is already the photo
+/// format), so for the commonest file people have this is what Kiln puts
+/// forward.
+fn worth_shrinking_photo(f: &Facts) -> bool {
+    matches!(f.ext.as_str(), "jpg" | "jpeg")
+        && f.kind == Kind::Image
+        && f.bytes > LARGE_PHOTO
+        && f.compressed.is_none_or(|c| clearly_smaller(c, f.bytes))
+}
+
 /// The sum of `values` when every one is known.
 fn sum_all(mut values: impl Iterator<Item = Option<u64>>) -> Option<u64> {
     values.try_fold(0u64, |acc, v| Some(acc.saturating_add(v?)))
@@ -230,7 +250,7 @@ fn crop_reason(files: &[Facts]) -> &'static str {
 fn tool_suggestion(files: &[Facts], offered: &Offered) -> Option<Suggestion> {
     let every = |test: fn(&Facts) -> bool| files.iter().all(test);
     let several = files.len() >= 2;
-    let rules: [(Tool, bool, Reason); 4] = [
+    let rules: [(Tool, bool, Reason); 5] = [
         (Tool::Smaller, every(worth_compressing), Reason::Smaller),
         (
             Tool::Merge,
@@ -246,6 +266,11 @@ fn tool_suggestion(files: &[Facts], offered: &Offered) -> Option<Suggestion> {
             Tool::RemoveEdges,
             every(|f| f.kind == Kind::Video && f.bars.is_some_and(|b| b != Bars::None)),
             Reason::Fixed(crop_reason(files)),
+        ),
+        (
+            Tool::Smaller,
+            every(worth_shrinking_photo),
+            Reason::LargePhoto,
         ),
     ];
     let (tool, _, reason) = rules
@@ -628,6 +653,41 @@ mod tests {
         assert_eq!(tool(&[barred(Bars::None)]), None);
         assert_eq!(tool(&[facts("mp4", Kind::Video)]), None);
         assert_eq!(tool(&[barred(Bars::Sides), barred(Bars::None)]), None);
+
+        // A JPG large to share: Make smaller, the one thing to put
+        // forward for it.
+        let mut big = photo("jpg");
+        big.bytes = 4_200_000;
+        assert_eq!(
+            tool(std::slice::from_ref(&big)),
+            tl(Tool::Smaller, "A large photo to share.", None)
+        );
+        big.compressed = Some(1_000_000);
+        assert_eq!(
+            tool(std::slice::from_ref(&big)),
+            tl(
+                Tool::Smaller,
+                "A large photo to share. About 1 MB after.",
+                Some(1_000_000)
+            )
+        );
+        // Not when it wouldn't be clearly smaller, nor for a JPG of 2 MB
+        // or less, nor for a PNG (which gets JPG as a conversion).
+        big.compressed = Some(3_900_000);
+        assert_eq!(tool(std::slice::from_ref(&big)), None);
+        let mut two = photo("jpg");
+        two.bytes = 2_000_000;
+        assert_eq!(tool(&[two]), None);
+        let mut png = photo("png");
+        png.bytes = 4_200_000;
+        assert_eq!(tool(&[png]), None);
+        // Several large JPGs together are still a merge into one PDF.
+        let mut other = big.clone();
+        other.compressed = None;
+        assert_eq!(
+            tool(&[other.clone(), other]).map(|s| s.action),
+            Some(Suggested::Tool(Tool::Merge))
+        );
     }
 
     #[test]

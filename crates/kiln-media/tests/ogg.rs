@@ -351,6 +351,28 @@ fn opus_bitrate_is_near_the_request() {
 }
 
 #[test]
+fn opus_51_bitrate_is_near_the_request_at_the_low_steps() {
+    // libopus's surround encoder could write several times the bitrate
+    // asked of it for 5.1 under about 70 kbps; the plain multistream one
+    // holds it.
+    let samples = music(30 * 48_000, 6, 48000);
+    let dir = tmp();
+    for kbps in [48u32, 64, 96] {
+        let path = dir.path().join(format!("s{kbps}.opus"));
+        let setting = Setting::Opus {
+            kbps,
+            speech: false,
+        };
+        let size = write_opus(&path, &samples, 6, &Tags::default(), &setting) as f64;
+        let want = kbps as f64 * 30.0 * 1000.0 / 8.0;
+        assert!(
+            (size - want).abs() <= want * 0.25,
+            "5.1 at {kbps} kbps: {size} bytes against {want}"
+        );
+    }
+}
+
+#[test]
 fn vorbis_q5_decodes_with_symphonia() {
     let frames = 5 * 44_100 + 123;
     let samples = music(frames, 2, 44100);

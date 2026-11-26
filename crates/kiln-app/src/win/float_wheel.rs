@@ -77,6 +77,24 @@ use super::render::{draw_wheel_on, WheelExtras, WheelResources, WheelView};
 /// brings files.
 pub const NO_FILES_MS: u32 = 250;
 
+/// The environment variable that sets the wait for files instead, in
+/// milliseconds, in a build with the test switches: a test that has to tell
+/// a close's doing from the wait's gives the wait room that no load on the
+/// machine uses up. The shipped build always waits `NO_FILES_MS`.
+pub const NO_FILES_ENV: &str = "KILN_TEST_NO_FILES_MS";
+
+/// How long this wheel waits for a drag's files.
+fn no_files_ms() -> u32 {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    if let Some(ms) = std::env::var(NO_FILES_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+    {
+        return ms;
+    }
+    NO_FILES_MS
+}
+
 /// The window's title, which is its name to screen readers.
 pub const TITLE: &str = "Kiln format wheel";
 
@@ -711,7 +729,7 @@ impl FloatWheel {
         }
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetTimer(Some(hwnd), NO_FILES_TIMER, NO_FILES_MS, None);
+            SetTimer(Some(hwnd), NO_FILES_TIMER, no_files_ms(), None);
         }
         Ok(fw)
     }
@@ -1594,7 +1612,7 @@ mod tests {
             "{:?}",
             sound(&before)
         );
-        let facts = kiln_core::inspect(
+        let facts = crate::test_inspect::video_facts(
             &Kiln::new(),
             &avi,
             &kiln_core::Options::default(),

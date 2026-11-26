@@ -30,6 +30,12 @@ pub mod wheel;
 #[cfg(windows)]
 pub mod win;
 
+#[cfg(all(test, windows))]
+mod crash_probe;
+
+#[cfg(test)]
+mod test_inspect;
+
 /// The mark a Kiln build with the test hooks carries (a debug build, or one
 /// made with the `test-hooks` feature), so a test given a Kiln to start by
 /// path can tell it honours the test switches. A shipped build has no such

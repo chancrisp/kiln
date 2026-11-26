@@ -231,8 +231,8 @@ fn run_job(kind: JobKind) -> (JobId, Vec<JobEvent>) {
 
 #[test]
 fn a_job_reports_what_it_drops() {
-    // A PDF's text laid out again as a DOCX: the text goes through
-    // LibreOffice.
+    // A PDF's text laid out again as Markdown, through DOCX: the text goes
+    // through LibreOffice.
     if !Kiln::new()
         .availability(&Options::default())
         .has("libreoffice")
@@ -243,7 +243,7 @@ fn a_job_reports_what_it_drops() {
     let (_dir, pdf) = stage(&sample_for("pdf"));
     let (id, events) = run_job(JobKind::Convert {
         input: pdf,
-        target: "docx".into(),
+        target: "md".into(),
     });
     let notes = events
         .iter()
@@ -253,7 +253,9 @@ fn a_job_reports_what_it_drops() {
         events[notes],
         JobEvent::Notes(
             id,
-            vec!["Keeps the text only: no pictures, tables or layout.".to_owned()]
+            vec![
+                "Keeps the text and its structure: no pictures, tables or page layout.".to_owned()
+            ]
         )
     );
     let finished = events
@@ -308,4 +310,57 @@ fn a_job_that_drops_nothing_sends_no_notes() {
         !events.iter().any(|e| matches!(e, JobEvent::Notes(..))),
         "{events:?}"
     );
+}
+
+#[test]
+fn a_conversion_names_the_engine_that_ran_it_before_it_finishes() {
+    // Markdown to HTML is Kiln's own work.
+    let (_dir, md) = stage(&sample_for("md"));
+    let (id, events) = run_job(JobKind::Convert {
+        input: md.clone(),
+        target: "html".into(),
+    });
+    let named = events
+        .iter()
+        .position(|e| matches!(e, JobEvent::Engine(i, "Kiln") if *i == id))
+        .expect("the engine is named");
+    let finished = events
+        .iter()
+        .position(|e| matches!(e, JobEvent::Finished(i, Ok(_)) if *i == id))
+        .expect("the job finishes");
+    assert!(named < finished, "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, JobEvent::Engine(..)))
+            .count(),
+        1
+    );
+
+    // Markdown to RST is Pandoc's.
+    if !Kiln::new().availability(&Options::default()).has("pandoc") {
+        eprintln!("pandoc isn't installed: the RST half is skipped");
+        return;
+    }
+    let (id, events) = run_job(JobKind::Convert {
+        input: md,
+        target: "rst".into(),
+    });
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, JobEvent::Engine(i, "Pandoc") if *i == id)),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_failed_conversion_names_no_engine() {
+    let (_dir, md) = stage(&sample_for("md"));
+    let (_, events) = run_job(JobKind::Convert {
+        input: md,
+        target: "nope".into(),
+    });
+    assert!(!events.iter().any(|e| matches!(e, JobEvent::Engine(..))));
+    assert!(matches!(events.last(), Some(JobEvent::Finished(_, Err(_)))));
 }

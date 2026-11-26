@@ -150,6 +150,28 @@ impl Draw<'_> {
         Ok(())
     }
 
+    /// The result card every dialog has (S-3): the card, its size line in
+    /// Body Strong (in the critical colour for an error), then its second
+    /// line in Caption, wrapping.
+    pub(super) fn result_card(
+        &self,
+        parts: &kit::ResultCard,
+        size: &str,
+        detail: &str,
+        error: bool,
+        p: &FluentPalette,
+    ) -> Result<()> {
+        self.tint(&parts.card, radius::CONTROL, p.card.mica);
+        self.stroke(&parts.card, radius::CONTROL, p.card_stroke);
+        let ink = if error { p.critical } else { p.text };
+        self.styled(size, Style::new(Ramp::BodyStrong), &parts.size, ink)?;
+        if !detail.is_empty() {
+            let style = Style::new(Ramp::Caption).wrapping();
+            self.styled(detail, style, &parts.detail, p.text_secondary)?;
+        }
+        Ok(())
+    }
+
     /// A subtle button holding only glyph `code`, `size` across.
     pub(super) fn icon_button(&self, r: &Rect, code: char, size: f32, lit: Lit, p: &FluentPalette) {
         let look = button_look(ButtonKind::Subtle, lit, p);
@@ -683,6 +705,15 @@ impl Draw<'_> {
         let t = p.smoke;
         if t.alpha > 0.0 && alpha > 0.0 {
             self.fill(&Rect::new(0.0, 0.0, w, h), 0.0, t.rgb, t.alpha * alpha);
+        }
+    }
+
+    /// The rule over dialog `l`'s content while it is scrolled by
+    /// `scroll` (`kit::scroll_rule`).
+    pub(super) fn dialog_scroll_rule(&self, l: &kit::DialogLayout, scroll: f32, p: &FluentPalette) {
+        if let Some((x0, x1, y)) = kit::scroll_rule(l, scroll) {
+            let t = p.divider;
+            self.hline(x0, x1, y, t.rgb, t.alpha);
         }
     }
 

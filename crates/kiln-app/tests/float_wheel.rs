@@ -1003,16 +1003,21 @@ fn light_and_dark_frames_render() {
 fn each_wheel_keeps_its_own_frame_deadline() {
     let rig = Rig::new();
     let png = rig.png("a.png");
-    // A fading wheel and a new one, both blooming at once.
+    // A fading wheel and a new one, both blooming at once. Their blooms
+    // start no earlier than `bloom`.
+    let bloom = Instant::now();
     let mut a = rig.open(WheelKind::Convert);
     let _a = bring(&mut a, std::slice::from_ref(&png));
     let mut b = rig.open(WheelKind::Convert);
     let _b = bring(&mut b, std::slice::from_ref(&png));
     // Only the first draws, again and again, as a wheel whose waitable
-    // signals does.
+    // signals does. Its frames are drawn as at `bloom`, so it is still
+    // blooming at each however slowly a loaded machine runs this: what is
+    // tested is the deadlines, which count in real time from each wheel's
+    // own last frame, not how long a bloom lasts.
     for _ in 0..5 {
         std::thread::sleep(Duration::from_millis(20));
-        a.frame(Instant::now()).unwrap();
+        assert!(a.frame(bloom).unwrap(), "the first is still blooming");
     }
     let waits = float_wheel::frame_waits();
     assert_eq!(waits.len(), 2, "both want frames");

@@ -156,7 +156,15 @@ fn work(
                 s = shared.wake.wait(s).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let facts = run(&job.path, &job.opts, &job.token);
+        // A file that makes the reading panic is a file that couldn't be
+        // read: the worker goes on with the next.
+        let facts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&job.path, &job.opts, &job.token)
+        }))
+        .unwrap_or_else(|_| {
+            super::log("reading a file's facts failed; going on with the next");
+            None
+        });
         // Checked and reported under the lock, so a cancel that has
         // returned can't be followed by a report for its file.
         let mut s = shared.lock();
@@ -212,6 +220,35 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_file_whose_reading_panics_fails_alone() {
+        let (done_tx, reported) = mpsc::channel();
+        let done_tx = Mutex::new(done_tx);
+        let mut inspector = Inspector::new(
+            |path, _, _| {
+                if path == Path::new("bad") {
+                    panic!("a broken file");
+                }
+                None
+            },
+            move |path, facts| {
+                let _ = done_tx.lock().unwrap().send((path, facts.is_none()));
+            },
+        );
+        for p in ["bad", "good"] {
+            inspector.queue(p.into(), Options::default());
+        }
+        let got: Vec<_> = (0..2)
+            .map(|_| reported.recv_timeout(WAIT).unwrap())
+            .collect();
+        assert_eq!(
+            got,
+            vec![("bad".into(), true), ("good".into(), true)],
+            "the panicked file reports no facts and the next is still read"
+        );
+        inspector.shutdown();
+    }
 
     #[test]
     fn cancelled_paths_never_report() {

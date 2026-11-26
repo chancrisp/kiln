@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
@@ -291,13 +292,86 @@ fn class_at(at: POINT) -> String {
     }
 }
 
+/// A window of this thread right under the wheel, over the same rectangle,
+/// while its hit test is checked. A clear point of the wheel must reach
+/// it, and asking for it is quick: what lies under the wheel otherwise is
+/// usually Explorer's desktop, and every `WindowFromPoint` that reaches
+/// that waits on Explorer to answer its hit test, about 0.2 ms each.
+/// Almost transparent, never shown active, and gone when the check is.
+struct Backstop(HWND);
+
+impl Backstop {
+    fn under(wheel: HWND) -> Backstop {
+        static CLASS: Once = Once::new();
+        let name = windows::core::w!("KilnTestBackstop");
+        // SAFETY: plain registration and creation calls on this thread.
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            CLASS.call_once(|| {
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(backstop_proc),
+                    hInstance: instance,
+                    lpszClassName: name,
+                    ..Default::default()
+                };
+                RegisterClassW(&wc);
+            });
+            let r = window_rect(wheel);
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                name,
+                windows::core::w!("Kiln test backstop"),
+                WS_POPUP,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .unwrap();
+            // Alpha 1 of 255: hit like any window, all but unseen.
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA).unwrap();
+            // Straight under the wheel, shown without being activated.
+            SetWindowPos(
+                hwnd,
+                Some(wheel),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .unwrap();
+            Backstop(hwnd)
+        }
+    }
+}
+
+impl Drop for Backstop {
+    fn drop(&mut self) {
+        // SAFETY: this thread's own window.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+extern "system" fn backstop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: the default handling of this thread's own window.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
 /// Where the hit test and the last frame disagree: points where a pixel
 /// drawn with any alpha at all is not the wheel's window under the
-/// pointer, or a clear pixel is. A layered window drawn with
-/// `UpdateLayeredWindow` is hit exactly where its alpha is not zero, and
-/// the wheel's window keeps that. Every pixel on the edge between drawn
-/// and clear is asked, and one in 16 of the rest.
+/// pointer, or a clear pixel is not the window right below it. A layered
+/// window drawn with `UpdateLayeredWindow` is hit exactly where its alpha
+/// is not zero, and the wheel's window keeps that. Every pixel on the edge
+/// between drawn and clear is asked, and one in 16 of the rest.
 fn hit_mismatches(fw: &FloatWheel) -> (usize, usize, Vec<Wrong>) {
+    let below = Backstop::under(fw.hwnd());
     let r = window_rect(fw.hwnd());
     let (side, px) = fw.pixels();
     assert_eq!(
@@ -323,13 +397,13 @@ fn hit_mismatches(fw: &FloatWheel) -> (usize, usize, Vec<Wrong>) {
                 y: r.top + y,
             };
             // SAFETY: a plain query.
-            let hit = unsafe { WindowFromPoint(at) } == fw.hwnd();
+            let hit = unsafe { WindowFromPoint(at) };
             if d {
                 drawn += 1;
             } else {
                 clear += 1;
             }
-            if hit != d {
+            if hit != if d { fw.hwnd() } else { below.0 } {
                 let a = px[((y * s + x) * 4 + 3) as usize];
                 wrong.push((x, y, a, class_at(at)));
             }

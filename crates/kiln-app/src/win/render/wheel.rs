@@ -56,23 +56,24 @@ pub(super) fn hub_thumb_rect() -> Rect {
     Rect::new(-HUB_THUMB / 2.0, HUB_TOP, HUB_THUMB, HUB_THUMB)
 }
 
-/// One segment's shapes, made once and kept while the wheel is drawn: its
-/// outline and its kind's arc. The opening's scale is a transform, so a
-/// segment's shapes never change.
+/// One segment's shape, made once and kept while the wheel is drawn: its
+/// outline. The opening's scale is a transform, so a segment's shape never
+/// changes.
 pub(super) struct SegmentGeometry {
     pub(super) body: ID2D1PathGeometry,
-    pub(super) arc: ID2D1PathGeometry,
 }
 
-/// A segment's cache key: its angles and radii, bit for bit, and whether
-/// it is a full ring.
-pub(super) fn segment_key(t: &SegmentShape) -> [u32; 5] {
+/// A segment's cache key: its angles, radii and side insets, bit for bit,
+/// and whether it is a full ring.
+pub(super) fn segment_key(t: &SegmentShape) -> [u32; 7] {
     [
         t.a0.to_bits(),
         t.a1.to_bits(),
         t.r0.to_bits(),
         t.r1.to_bits(),
         u32::from(t.full),
+        t.e0.to_bits(),
+        t.e1.to_bits(),
     ]
 }
 
@@ -84,9 +85,8 @@ pub struct WheelResources {
     factory: ID2D1Factory,
     brush: ID2D1SolidColorBrush,
     text: Rc<Text>,
-    round: ID2D1StrokeStyle,
     /// Each segment's shapes, by `segment_key`, made with `factory`.
-    segments: RefCell<HashMap<[u32; 5], Rc<SegmentGeometry>>>,
+    segments: RefCell<HashMap<[u32; 7], Rc<SegmentGeometry>>>,
 }
 
 impl WheelResources {
@@ -100,7 +100,6 @@ impl WheelResources {
         Ok(Self {
             brush: unsafe { rt.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 1.0), None)? },
             text,
-            round: round_stroke(&factory)?,
             segments: RefCell::new(HashMap::new()),
             factory,
         })
@@ -209,8 +208,10 @@ impl WheelDraw<'_> {
         wv.hover == Some(Spot::Inner(i)) || (wv.flyout.is_some() && wv.wheel.is_more(i))
     }
 
-    /// The ring: each segment's face, its kind's arc, and its code or its
-    /// glyph and caption.
+    /// The ring: each segment's face, and its code or its glyph and caption.
+    /// Where the formats are of more than one kind, each kind is a group,
+    /// with a wider gap where the kind changes (P-2): position, not colour,
+    /// says which are which.
     pub(super) fn ring(&self, wv: &WheelView, p: &FluentPalette) -> Result<()> {
         let w = wv.wheel;
         let n = w.segments();
@@ -218,20 +219,26 @@ impl WheelDraw<'_> {
         // edge: the hub's gap is its colour, not whatever is behind the
         // wheel (a bright desktop made a heavy ring of it).
         self.circle(wheel::R_INNER + 1.0, p.base, 1.0);
-        // The kinds' arcs say which segments are which kind: only when the
-        // formats are of more than one kind, and never on the lit segment,
-        // where an arc on a flat face looks like a flaw.
         let mixed = {
             let mut kinds = w.items.iter().filter_map(|it| it.kind);
             kinds.next().is_some_and(|first| kinds.any(|k| k != first))
         };
+        // A segment's group: its kind, or none for a tool and More.
+        let group = |i: usize| w.items.get(i).and_then(|it| it.kind);
         // The rim: a fine edge round the whole ring, outside the segments.
         if !p.high_contrast {
             let t = p.overlay_stroke;
             self.ring_edge(R_OUTER + 0.5, t.rgb, t.alpha);
         }
         for i in 0..n {
-            let shape = SegmentShape::of(i, n);
+            let (before, after) = if mixed && n > 1 {
+                let prev = (i + n - 1) % n;
+                let next = (i + 1) % n;
+                (group(prev) != group(i), group(next) != group(i))
+            } else {
+                (false, false)
+            };
+            let shape = SegmentShape::of(i, n).grouped(before, after);
             let g = self.segment_shapes(&shape)?;
             let lit = Self::lit(wv, i);
             let (face, ink) = if lit {
@@ -247,18 +254,6 @@ impl WheelDraw<'_> {
                 }
             }
             let item = w.items.get(i);
-            // The kind's arc, for a format only, when the formats differ in
-            // kind, and not on the lit face.
-            if let Some(kind) = item.and_then(|it| it.kind).filter(|_| mixed && !lit) {
-                unsafe {
-                    self.rt.DrawGeometry(
-                        &g.arc,
-                        self.paint(p.kind(FileKind::of(Some(kind))), 1.0),
-                        crate::theme::fluent::space::KIND_ARC,
-                        &self.res.round,
-                    );
-                }
-            }
             let (lx, ly) = wheel::label_point(i, n);
             match item {
                 Some(it) if it.is_code => self.code_label(&it.label, lx, ly, ink)?,
@@ -700,10 +695,8 @@ impl WheelDraw<'_> {
         if let Some(g) = self.res.segments.borrow().get(&key) {
             return Ok(g.clone());
         }
-        let (a0, a1, r) = t.kind_arc();
         let made = Rc::new(SegmentGeometry {
             body: self.segment_geometry(t)?,
-            arc: self.arc(a0, a1, r, t.full)?,
         });
         let mut segments = self.res.segments.borrow_mut();
         if segments.len() >= SEGMENT_CACHE {
@@ -724,7 +717,8 @@ impl WheelDraw<'_> {
         let SegmentShape {
             a0, a1, r0, r1, rc, ..
         } = *t;
-        let (o, i) = (t.inset(r1 - rc), t.inset(r0 + rc));
+        let (o0, i0) = (t.inset(r1 - rc, 1.0), t.inset(r0 + rc, 1.0));
+        let (o1, i1) = (t.inset(r1 - rc, -1.0), t.inset(r0 + rc, -1.0));
         let at = |r: f32, a: f32| pt(r * a.cos(), r * a.sin());
         let normal = |a: f32| (-a.sin(), a.cos());
         // Where a corner's circle meets its side: from its centre, `rc`
@@ -754,15 +748,15 @@ impl WheelDraw<'_> {
                     sink.AddLine(to);
                 }
             };
-            sink.BeginFigure(at(r1, a0 + o), D2D1_FIGURE_BEGIN_FILLED);
-            arc_to(&sink, r1, a0 + o, a1 - o);
+            sink.BeginFigure(at(r1, a0 + o0), D2D1_FIGURE_BEGIN_FILLED);
+            arc_to(&sink, r1, a0 + o0, a1 - o1);
             corner(foot(out1, a1, -1.0));
             sink.AddLine(foot(in1, a1, -1.0));
-            corner(at(r0, a1 - i));
-            arc_to(&sink, r0, a1 - i, a0 + i);
+            corner(at(r0, a1 - i1));
+            arc_to(&sink, r0, a1 - i1, a0 + i0);
             corner(foot(in0, a0, 1.0));
             sink.AddLine(foot(out0, a0, 1.0));
-            corner(at(r1, a0 + o));
+            corner(at(r1, a0 + o0));
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
             Ok(g)
@@ -780,24 +774,6 @@ impl WheelDraw<'_> {
                 arc_to(&sink, r, 0.0, TAU);
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             }
-            sink.Close()?;
-            Ok(g)
-        }
-    }
-
-    /// An open arc at radius `r`, for a segment's kind.
-    pub(super) fn arc(&self, a0: f32, a1: f32, r: f32, full: bool) -> Result<ID2D1PathGeometry> {
-        let (a0, a1) = if full { (0.0, TAU) } else { (a0, a1) };
-        unsafe {
-            let g = self.res.factory.CreatePathGeometry()?;
-            let sink = g.Open()?;
-            sink.BeginFigure(pt(r * a0.cos(), r * a0.sin()), D2D1_FIGURE_BEGIN_HOLLOW);
-            arc_to(&sink, r, a0, a1);
-            sink.EndFigure(if full {
-                D2D1_FIGURE_END_CLOSED
-            } else {
-                D2D1_FIGURE_END_OPEN
-            });
             sink.Close()?;
             Ok(g)
         }

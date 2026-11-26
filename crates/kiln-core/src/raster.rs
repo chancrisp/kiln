@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -213,6 +213,25 @@ fn draw_svg(input: &Path, size: Option<u32>, cancel: &CancelToken) -> Result<Dyn
     render_svg(input, &svg_tree(input)?, size, cancel)
 }
 
+/// An SVG held in memory, drawn as a PNG with its long side at most `cap`.
+/// It is checked as an SVG file is: the same depth and drawing-cost limits,
+/// the same reader. The drawing is given up after `budget`.
+pub(crate) fn svg_png(
+    bytes: &[u8],
+    cap: u32,
+    cancel: &CancelToken,
+    budget: Duration,
+) -> Result<Vec<u8>> {
+    let name = Path::new("picture.svg");
+    let tree = svg_tree_of(name, bytes.to_vec())?;
+    let natural = tree.size();
+    let size = (natural.width().max(natural.height()) > cap as f32).then_some(cap);
+    let img = render_svg_within(name, &tree, size, cancel, budget)?;
+    let mut png = Vec::new();
+    write_png(&mut png, &img, None)?;
+    Ok(png)
+}
+
 /// An SVG's own size, rounded, and a drawing of it with its long side at
 /// most `cap`. Unlike a conversion, the drawing never grows.
 pub(crate) fn svg_preview(
@@ -233,6 +252,11 @@ pub(crate) fn svg_preview(
 /// carries such an SVG as an image.
 fn svg_tree(input: &Path) -> Result<resvg::usvg::Tree> {
     let data = fs::read(input).map_err(|e| Error::io(input, e))?;
+    svg_tree_of(input, data)
+}
+
+/// [`svg_tree`] for an SVG already read; `input` names it in errors.
+fn svg_tree_of(input: &Path, data: Vec<u8>) -> Result<resvg::usvg::Tree> {
     let bad = |reason: String| Error::Decode {
         path: input.to_path_buf(),
         reason,
@@ -270,12 +294,23 @@ fn svg_tree(input: &Path) -> Result<resvg::usvg::Tree> {
         },
         ..Default::default()
     };
-    opt.fontdb_mut().load_system_fonts();
+    opt.fontdb = system_fonts();
     let tree = resvg::usvg::Tree::from_data(&data, &opt);
     if hidden_depth.load(Ordering::Relaxed) {
         return Err(svg_guard::too_deep());
     }
     tree.map_err(|e| bad(e.to_string()))
+}
+
+/// The fonts installed in Windows, scanned once for the whole process: a scan
+/// takes long enough that one per picture would be most of a document's time.
+fn system_fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    Arc::clone(FONTS.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    }))
 }
 
 /// `data`, unpacked when it is an SVGZ. Fails with the reason when it is
@@ -1380,8 +1415,20 @@ pub(crate) mod wic {
                 .map_err(fail)?;
             let (mut w, mut h) = (0u32, 0u32);
             converter.GetSize(&mut w, &mut h).map_err(fail)?;
-            let stride = w * 6;
-            let mut bytes = vec![0u8; stride as usize * h as usize];
+            // Checked and counted against the memory limit before anything is
+            // allocated, as `decode_any` does: a RAW file's header can claim a
+            // size no PC has the memory for. The bytes and the samples made
+            // from them are both held at once.
+            let decode_error = |reason: String| Error::Decode {
+                path: input.to_path_buf(),
+                reason,
+            };
+            let (stride, total, needed) = pixel_bytes(w, h, 6, true)
+                .ok_or_else(|| decode_error("the picture is too large.".to_owned()))?;
+            Limits::default()
+                .reserve(needed.saturating_mul(2))
+                .map_err(|e| decode_error(e.to_string()))?;
+            let mut bytes = vec![0u8; total];
             converter
                 .CopyPixels(std::ptr::null(), stride, &mut bytes)
                 .map_err(fail)?;

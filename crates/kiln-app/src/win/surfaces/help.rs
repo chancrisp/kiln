@@ -286,7 +286,7 @@ mod tests {
     }
 
     /// Tall enough for all of it.
-    const SIZE: (f32, f32) = (800.0, 1000.0);
+    const SIZE: (f32, f32) = (800.0, 1200.0);
     /// A window too short for all of it: it scrolls.
     const SHORT: (f32, f32) = (800.0, 360.0);
 

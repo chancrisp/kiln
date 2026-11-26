@@ -118,9 +118,6 @@ pub struct WheelExtras<'a> {
 /// The widest the floating wheel's caption wraps to, in DIPs.
 pub const CAPTION_WIDTH: f32 = 320.0;
 
-/// The empty window's mark is drawn with a line this many DIPs wide.
-const MARK_LINE: f32 = 2.0;
-
 /// The inspector this frame, drawn where the layout puts it as far as the
 /// fold has slid it in: what it says now and, while that is new, what it
 /// said before.
@@ -171,6 +168,8 @@ pub struct SheetView<'a> {
     pub result: &'a str,
     /// Whether `result` is Max size's error.
     pub error: bool,
+    /// The card's second line: the picture and where it is saved.
+    pub detail: &'a str,
     /// Each More options line as laid out.
     pub lines: &'a [crate::a11y::SheetLine],
     /// Which Quality radio button is on.
@@ -423,7 +422,6 @@ pub struct Renderer {
     /// the mark's and strokes' geometries made with it draw there.
     factory: ID2D1Factory1,
     text: Text,
-    round: ID2D1StrokeStyle,
     /// A dashed line, for the empty window's drop outline.
     dash: ID2D1StrokeStyle,
     /// Kiln's mark (`icons::MARK_PATH`), filled or outlined.
@@ -508,14 +506,12 @@ impl Renderer {
         // SAFETY: a plain factory for this thread, with default options.
         let factory: ID2D1Factory1 =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        let round = round_stroke(&factory)?;
         let dash = dash_stroke(&factory)?;
         let mark = mark_geometry(&factory)?;
         let text = Text::new()?;
         Ok(Self {
             factory,
             text,
-            round,
             dash,
             mark,
             gpu: None,
@@ -1029,7 +1025,6 @@ impl Renderer {
             brush: &t.brush,
             wheel: &t.wheel,
             text: &self.text,
-            round: &self.round,
             dash: &self.dash,
             mark: &self.mark,
             base: Cell::new(Matrix3x2::identity()),
@@ -1160,7 +1155,6 @@ impl Renderer {
             brush: &t.brush,
             wheel: &t.wheel,
             text: &self.text,
-            round: &self.round,
             dash: &self.dash,
             mark: &self.mark,
             base: Cell::new(Matrix3x2::identity()),
@@ -1357,20 +1351,6 @@ fn bounds_of(rects: &[RECT]) -> RECT {
         right: a.right.max(r.right),
         bottom: a.bottom.max(r.bottom),
     })
-}
-
-/// Round caps and joins, for the mark and the wheel's arcs.
-fn round_stroke(factory: &ID2D1Factory) -> Result<ID2D1StrokeStyle> {
-    let props = D2D1_STROKE_STYLE_PROPERTIES {
-        startCap: D2D1_CAP_STYLE_ROUND,
-        endCap: D2D1_CAP_STYLE_ROUND,
-        dashCap: D2D1_CAP_STYLE_ROUND,
-        lineJoin: D2D1_LINE_JOIN_ROUND,
-        miterLimit: 10.0,
-        dashStyle: D2D1_DASH_STYLE_SOLID,
-        dashOffset: 0.0,
-    };
-    unsafe { factory.CreateStrokeStyle(&props, None) }
 }
 
 /// A dashed line, 4 on and 3 off for a 1 DIP stroke, with flat ends.

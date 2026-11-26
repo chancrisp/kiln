@@ -22,7 +22,7 @@ use crate::model::human_size;
 
 /// The video's last Quality radio: the picture kept as it is where it can
 /// be, not encoded again.
-pub const ORIGINAL_RADIO: &str = "Original (no re-encode)";
+pub const ORIGINAL_RADIO: &str = "Original (copies the video as it is)";
 
 /// A field under Advanced. Which ones a format has, and in what order, is
 /// [`TuneSheet::fields`].
@@ -286,7 +286,7 @@ impl TuneSheet {
         let (s, _) = self.chosen(info);
         let mut text = tune::label_of(self.target, &s, &w);
         if let Some(bytes) = tune::estimate_bytes(self.target, &s, &w) {
-            text.push_str(&format!(" · about {}", human_size(bytes)));
+            text.push_str(&format!(" · about {}", kiln_core::about(bytes)));
         }
         text
     }
@@ -302,7 +302,7 @@ impl TuneSheet {
     pub fn readout(&self, info: &MediaInfo) -> Option<String> {
         let w = self.written(info);
         let (s, _) = self.chosen(info);
-        tune::estimate_bytes(self.target, &s, &w).map(|b| format!("About {}", human_size(b)))
+        tune::estimate_bytes(self.target, &s, &w).map(|b| format!("About {}", kiln_core::about(b)))
     }
 
     /// The sheet's line when Fit under asks for less than the format can
@@ -1036,7 +1036,7 @@ impl VideoSheet {
     /// when no size can be told, as for Original, which copies the video
     pub fn readout(&self, info: &MediaInfo) -> Option<String> {
         self.estimate_bytes(info)
-            .map(|b| format!("About {}", human_size(b)))
+            .map(|b| format!("About {}", kiln_core::about(b)))
     }
 
     /// The result's size, as the slider's value text gives it. `None` for
@@ -1389,12 +1389,11 @@ impl VideoSheet {
     }
 
     /// The fields Advanced shows, leaving out any with nothing to choose.
+    /// Quality is the radio buttons alone: a second Quality drop-down here
+    /// would be one setting with two controls (S-4).
     fn refields(&mut self) {
         use TuneField::*;
         let mut f = vec![];
-        if !self.steps.is_empty() {
-            f.push(Steps);
-        }
         if self.resolutions().len() > 1 {
             f.push(Resolution);
         }
@@ -2794,9 +2793,10 @@ mod tests {
             .fields
             .contains(&TuneField::Sound));
         use TuneField::*;
+        // Quality is the radios alone: no second Quality drop-down (S-4).
         assert_eq!(
             video(VideoTarget::Mp4, &info).fields,
-            [Steps, Resolution, FrameRate, Codec, Sound, FitUnder]
+            [Resolution, FrameRate, Codec, Sound, FitUnder]
         );
     }
 

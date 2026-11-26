@@ -285,7 +285,16 @@ fn work(
             None => (key.modified, Preview::None),
             Some((modified, attributes)) => {
                 let ask = previews::ask(key.size, key.pixels);
-                let preview = match fetch(&key.path, ask, cloud_only(attributes)) {
+                // A file whose thumbnail handler panics has no picture: the
+                // worker goes on with the next.
+                let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fetch(&key.path, ask, cloud_only(attributes))
+                }))
+                .unwrap_or_else(|_| {
+                    super::log("a thumbnail failed; going on with the next");
+                    None
+                });
+                let preview = match fetched {
                     Some(px) => Preview::Ready(Arc::new(px)),
                     None => Preview::None,
                 };
@@ -523,6 +532,29 @@ mod tests {
             },
         );
         (thumbs, release, started, posted)
+    }
+
+    #[test]
+    fn a_thumbnail_that_panics_fails_alone() {
+        let (_dir, paths) = files(&["bad.png", "good.png"]);
+        let (done_tx, posted) = mpsc::channel();
+        let thumbs = Thumbs::spawn(
+            |path, _, _| {
+                if path.ends_with("bad.png") {
+                    panic!("a broken thumbnail handler");
+                }
+                None
+            },
+            move |key, preview| {
+                let _ = done_tx.send((key, preview));
+            },
+        );
+        thumbs.ask(vec![key(&paths[0]), key(&paths[1])]);
+        for want in &paths {
+            let (got, preview) = posted.recv_timeout(WAIT).unwrap();
+            assert_eq!(&got.path, want);
+            assert_eq!(preview, Preview::None);
+        }
     }
 
     #[test]

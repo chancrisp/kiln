@@ -222,13 +222,6 @@ impl Ui {
         out
     }
 
-    fn first_named(&self, prefix: &str) -> Option<IUIAutomationElement> {
-        self.all()
-            .into_iter()
-            .find(|(_, name, _)| name.starts_with(prefix))
-            .map(|(.., e)| e)
-    }
-
     fn invoke(&self, e: &IUIAutomationElement) {
         unsafe {
             if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -265,9 +258,9 @@ fn name_of(e: &IUIAutomationElement) -> String {
 /// How More's list is opened.
 #[derive(Clone, Copy, Debug)]
 enum Way {
-    /// The side pane's "More formats and tools".
-    PaneMore,
-    /// The footer's Convert, in a window too narrow for the pane.
+    /// A format row's Options button in the side pane.
+    PaneOptions,
+    /// The footer's Convert…, in a window too narrow for the pane.
     FooterConvert,
 }
 
@@ -278,11 +271,7 @@ fn open_list(ui: &Ui, way: Way) -> bool {
         if list(ui) {
             return true;
         }
-        let button = match way {
-            Way::PaneMore => ui.first_named("More formats for"),
-            Way::FooterConvert => ui.find("ConvertButton"),
-        };
-        if let Some(b) = button {
+        if let Some(b) = ui.find("ConvertButton") {
             ui.invoke(&b);
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -293,24 +282,19 @@ fn open_list(ui: &Ui, way: Way) -> bool {
         let seen: Vec<String> = ui
             .all()
             .into_iter()
-            .filter(|(id, ..)| {
-                id.starts_with("WheelItem(Inner(") || id == "ConvertButton" || id == "Flyout"
-            })
+            .filter(|(id, ..)| id == "ConvertButton" || id == "Flyout")
             .map(|(id, name, e)| {
                 let on = unsafe { e.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false) };
                 format!("{id}={name:?}{}", if on { "" } else { " (disabled)" })
             })
             .collect();
-        let more = ui.first_named("More formats for").map(|e| name_of(&e));
         let every: Vec<String> = ui
             .all()
             .into_iter()
             .filter(|(id, name, _)| !id.is_empty() || !name.is_empty())
             .map(|(id, name, _)| format!("{id}={name:?}"))
             .collect();
-        eprintln!(
-            "{way:?}: More's list never opened; pane link {more:?}; seen {seen:?}; every {every:?}"
-        );
+        eprintln!("{way:?}: More's list never opened; seen {seen:?}; every {every:?}");
     }
     ok
 }
@@ -344,18 +328,8 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
     let k = TestKiln::start(std::slice::from_ref(&photo));
     let ui = Ui::new(k.hwnd);
     let mut report = vec![];
-    // A file given at start opens the ring a moment after the window
-    // shows. Its More is the first way in, with nothing lit; once the
-    // dialog it opens is closed, the ring is gone and the pane is steady.
-    let first = wheel_more_on(&ui, None);
-    let opened = first.ends_with("dialog=true");
-    report.push(first);
-    if !opened {
-        // The ring is still up: light a format and try again, so the
-        // ring goes and the pane can be reached.
-        report.push(wheel_more_on(&ui, Some(1)));
-    }
-    for way in [Way::PaneMore, Way::FooterConvert] {
+    // A file given at start is listed and selected; nothing opens over it.
+    for way in [Way::PaneOptions, Way::FooterConvert] {
         if matches!(way, Way::FooterConvert) {
             narrow(k.hwnd);
         }
@@ -365,6 +339,34 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
             continue;
         };
         ui.select(&row);
+        // With the pane showing, each format with options has its button
+        // on its row: the first of them opens that format's dialog.
+        if matches!(way, Way::PaneOptions) {
+            let mut button = None;
+            wait_until(SETTLE, || {
+                button = ui.all().into_iter().find_map(|(id, _, e)| {
+                    id.starts_with("InspectorControl(TargetOptions(")
+                        .then_some(e)
+                });
+                button.is_some()
+            });
+            let Some(button) = button else {
+                report.push(format!("{way:?}: no Options button in the pane"));
+                continue;
+            };
+            let name = name_of(&button);
+            ui.invoke(&button);
+            let sheet = ui.wait_for("Sheet", SETTLE);
+            report.push(format!(
+                "{way:?} row={name:?} enabled=true invoked=true dialog={}",
+                sheet.is_some()
+            ));
+            if let Some(s) = sheet {
+                ui.close(&s);
+                assert!(ui.wait_gone("Sheet", SETTLE), "the dialog closes");
+            }
+            continue;
+        }
         // The line to light each time: none, then each of the first and
         // last few lines of the list.
         let mut tries: Vec<Option<String>> = vec![None];
@@ -430,12 +432,6 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
     }
     drop(ui);
     drop(k);
-    // The wheel's own More: the ring a file given at start opens. Each try
-    // needs a new wheel, so a new Kiln: nothing lit, the first line, the
-    // last line.
-    for pick in [Some(0usize), Some(usize::MAX)] {
-        report.push(wheel_more_try(&photo, pick));
-    }
     eprintln!("{}", report.join("\n"));
     assert!(
         report
@@ -443,80 +439,6 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
             .all(|l| l.contains("row=\"Options for ") && l.ends_with("dialog=true")),
         "the options row opened nothing: {report:#?}"
     );
-}
-
-/// One try on the ring's More: start Kiln with `photo`, open More from the
-/// ring, light line `pick` of the list (`usize::MAX`: the last; `None`:
-/// nothing), then invoke the footer row. The report line, as the other
-/// ways write it.
-fn wheel_more_try(photo: &Path, pick: Option<usize>) -> String {
-    let k = TestKiln::start(&[photo.to_path_buf()]);
-    let ui = Ui::new(k.hwnd);
-    wheel_more_on(&ui, pick)
-}
-
-/// The try on the ring a file given at start opened, in the Kiln `ui` is on.
-fn wheel_more_on(ui: &Ui, pick: Option<usize>) -> String {
-    if ui.wait_for("WheelItem(Inner(0))", START).is_none() {
-        return format!("WheelMore pick={pick:?}: the ring never opened");
-    }
-    let more = ui
-        .all()
-        .into_iter()
-        .find(|(id, name, _)| id.starts_with("WheelItem(Inner(") && name == "More")
-        .map(|(.., e)| e);
-    let Some(more) = more else {
-        return format!("WheelMore pick={pick:?}: the ring has no More");
-    };
-    let opened = wait_until(SETTLE, || {
-        if ui.find("Flyout").is_some() {
-            return true;
-        }
-        ui.invoke(&more);
-        std::thread::sleep(Duration::from_millis(500));
-        ui.find("Flyout").is_some()
-    });
-    if !opened {
-        return format!("WheelMore pick={pick:?}: More's list never opened");
-    }
-    let lines: Vec<String> = ui
-        .all()
-        .into_iter()
-        .filter(|(id, ..)| id.starts_with("WheelItem(Flyout("))
-        .map(|(id, ..)| id)
-        .collect();
-    let lit = pick.and_then(|p| lines.get(p.min(lines.len().saturating_sub(1))).cloned());
-    if let Some(id) = &lit {
-        let line = ui.find(id).expect("the line");
-        unsafe { line.SetFocus().unwrap() };
-    }
-    let Some(footer) = ui.wait_for("WheelItem(Options)", SETTLE) else {
-        return format!("WheelMore lit={lit:?}: no footer row");
-    };
-    let name = name_of(&footer);
-    let enabled = unsafe { footer.CurrentIsEnabled().unwrap().as_bool() };
-    let invoked = unsafe {
-        footer
-            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .and_then(|p| p.Invoke())
-            .is_ok()
-    };
-    let sheet = ui.wait_for(
-        "Sheet",
-        if invoked {
-            SETTLE
-        } else {
-            Duration::from_secs(1)
-        },
-    );
-    if let Some(s) = &sheet {
-        ui.close(s);
-        ui.wait_gone("Sheet", SETTLE);
-    }
-    format!(
-        "WheelMore lit={lit:?} row={name:?} enabled={enabled} invoked={invoked} dialog={}",
-        sheet.is_some()
-    )
 }
 
 /// What Kiln shows on its own after a start with a file, second by second,
@@ -534,10 +456,7 @@ fn probe_start() {
             .all()
             .into_iter()
             .filter(|(id, ..)| {
-                id.starts_with("Row.")
-                    || id.starts_with("WheelItem(Inner(")
-                    || id == "Flyout"
-                    || id.starts_with("InspectorControl")
+                id.starts_with("Row.") || id == "Flyout" || id.starts_with("InspectorControl")
             })
             .map(|(id, name, _)| format!("{id}={name:?}"))
             .collect();

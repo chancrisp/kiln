@@ -18,7 +18,7 @@ use crate::layout::{
 use crate::model::{Entry, FocusButton, JobState};
 use crate::tune_sheet::spoken;
 use crate::ways_in::{EmptyLines, FirstRun};
-use crate::wheel::{self, Action, Item, Spot, Wheel, R_INNER, R_OUTER};
+use crate::wheel::{self, Action, Item, Spot, Wheel};
 
 /// What an element is, as UI Automation's control types name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +143,9 @@ pub enum Id {
     Inspector,
     /// A control in the inspector.
     InspectorControl(InspectorControl),
+    /// The nth format of the side pane's list, greyed: it waits on a
+    /// helper app that isn't installed.
+    InspectorGreyed(usize),
     /// The inspector's picture of the selected file.
     InspectorPreview,
     /// The inspector's lines of text, in reading order.
@@ -601,6 +604,9 @@ pub enum Verb {
     ScrollIntoView,
     /// Close a modal dialog, as its Window pattern does: Cancel.
     Close,
+    /// Open a row's right-click menu, as UI Automation's ShowContextMenu
+    /// asks (Narrator's and Voice Access's "show the menu").
+    ContextMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -630,12 +636,10 @@ pub struct WheelIn<'a> {
     pub wheel: &'a Wheel,
     pub paths: &'a [PathBuf],
     pub hover: Option<Spot>,
-    /// What the hub says.
-    pub hub: &'a wheel::HubLines,
-    /// More's list while it is open: its lines and where they are.
+    /// The list while it is open: its lines and where they are.
     pub flyout: Option<(&'a [wheel::FlyoutRow<'a>], &'a wheel::FlyoutPlace)>,
     /// Whether the files become a target (by its extension) by way of their
-    /// text alone, so its name says "(text only)".
+    /// text alone, so its name says "(text and structure)".
     pub text_only: &'a dyn Fn(&str) -> bool,
 }
 
@@ -928,8 +932,7 @@ pub const INSPECTOR_NAME: &str = "Selected file";
 /// ("Convert to WEBP, Small image for the web, about 410 KB"), a kind
 /// by what choosing it does, and the rest with the file they act on:
 /// "Cancel harbour.png", or the result for Export and Show in folder,
-/// "Save harbour.webp". Several files' More is named with their kinds,
-/// "More formats for 3 images".
+/// "Save harbour.webp".
 pub fn inspector_name(c: InspectorControl, model: &Inspector, file: &str) -> String {
     use InspectorControl as C;
     let result = match model {
@@ -941,17 +944,24 @@ pub fn inspector_name(c: InspectorControl, model: &Inspector, file: &str) -> Str
             .targets()
             .get(i)
             .map_or_else(String::new, Target::name),
+        // "Options for PDF": the options dialog of the format on its row.
+        (C::TargetOptions(i), _) => model.targets().get(i).map_or_else(String::new, |t| {
+            format!("Options for {}", t.ext.to_ascii_uppercase())
+        }),
+        (C::Tool(i), _) => model
+            .tools()
+            .get(i)
+            .map_or_else(String::new, |t| t.label().to_owned()),
         (C::Kind(i), Inspector::Several { offered, .. }) => match offered.get(i) {
-            Some((code, 1)) => format!("Select only the {code} file"),
-            Some((code, n)) => format!("Select only the {n} {code} files"),
+            Some((narrow, n)) => narrow.label(*n),
             None => String::new(),
         },
         (C::Kind(_), _) => String::new(),
         (C::Smaller, _) => format!("Make {file} smaller"),
         (C::Open, _) => format!("Open {result}"),
+        // Which file goes, so the original is never thought to.
+        (C::Recycle, _) => format!("Move {result} to the Recycle Bin"),
         (C::Folder, _) => format!("Open the folder of {file}"),
-        (C::More, Inspector::Several { kinds, .. }) => format!("More formats for {kinds}"),
-        (C::More, _) => format!("More formats for {file}"),
 
         (C::Options, _) => format!("Options for {file}"),
         (C::ShowInFolder, _) => format!("Show {result} in folder"),
@@ -963,8 +973,8 @@ pub fn inspector_name(c: InspectorControl, model: &Inspector, file: &str) -> Str
 }
 
 /// The inspector's controls that its layout places, in reading order,
-/// each with where it is: a format or a kind in its target row, More in
-/// its line, and the buttons in their slots left to right. A control
+/// each with where it is: a format or a kind in its target row, and the
+/// buttons in their slots left to right. A control
 /// that didn't fit isn't drawn, so it is neither a Tab stop nor in the
 /// tree.
 pub fn inspector_controls(model: &Inspector, l: &InspectorLayout) -> Vec<(InspectorControl, Rect)> {
@@ -976,8 +986,9 @@ pub fn inspector_controls(model: &Inspector, l: &InspectorLayout) -> Vec<(Inspec
         .filter_map(|c| {
             let at = match c {
                 C::Target(i) | C::Kind(i) => l.targets.get(i).copied(),
+                C::TargetOptions(i) => l.target_options.get(i).copied().flatten(),
+                C::Tool(i) => l.tools.get(i).copied(),
                 C::Smaller => l.smaller,
-                C::More => l.more,
                 // The value of the last fact, which is the folder.
                 C::Folder => l.facts.last().map(|f| {
                     let column = layout::FACT_LABEL;
@@ -988,7 +999,8 @@ pub fn inspector_controls(model: &Inspector, l: &InspectorLayout) -> Vec<(Inspec
                 | C::Retry
                 | C::ShowDetails
                 | C::GetHelper
-                | C::Open => slots.next().copied(),
+                | C::Open
+                | C::Recycle => slots.next().copied(),
             };
             at.map(|r| (c, r))
         })
@@ -1443,7 +1455,10 @@ fn main(input: &Input) -> Vec<Node> {
         input.convert_block.unwrap_or(crate::help::CONVERT_TIP),
     ));
     convert_node.states.disabled = input.convert_block.is_some();
-    out.push(convert_node);
+    // With the side pane showing there is no Convert.
+    if f.convert.w > 0.0 {
+        out.push(convert_node);
+    }
     out
 }
 
@@ -1574,15 +1589,58 @@ fn inspector(ins: &InspectorIn) -> Node {
     );
     for (c, r) in inspector_controls(ins.model, l) {
         let name = inspector_name(c, ins.model, ins.file);
-        let node = if c == InspectorControl::Folder {
-            // Named by the folder's own name, helped by the whole path.
-            Node::new(Id::InspectorControl(c), Role::Hyperlink, name, r).help(Some(ins.folder))
-        } else {
-            Node::new(Id::InspectorControl(c), Role::Button, name, r)
+        if c == InspectorControl::Folder {
+            // Named by the folder's own name, helped by the whole path, and
+            // read with the facts it is one of, before the heading under
+            // them, as it is drawn (P-8).
+            let node = Node::new(Id::InspectorControl(c), Role::Hyperlink, name, r)
+                .help(Some(ins.folder))
+                .focusable();
+            let at = children
+                .iter()
+                .position(|n| n.rect.y > r.y + 0.5)
+                .unwrap_or(children.len());
+            children.insert(at, node);
+            continue;
+        }
+        let mut node = Node::new(Id::InspectorControl(c), Role::Button, name, r).focusable();
+        // A row of the list scrolled out of its view is offscreen.
+        if let Some(view) = l.list.filter(|_| list_control(c)) {
+            node.states.offscreen = r.bottom() <= view.y || r.y >= view.bottom();
+        }
+        children.push(node);
+    }
+    // A format waiting on a helper app: a disabled button, read in its
+    // place in the list with what it needs, that takes no focus.
+    for (k, t) in ins.model.targets().iter().enumerate() {
+        let Some(r) = l.targets.get(k).copied().filter(|_| !t.usable()) else {
+            continue;
         };
-        children.push(node.focusable());
+        let mut node = Node::new(Id::InspectorGreyed(k), Role::Button, t.name(), r);
+        node.states.disabled = true;
+        if let Some(view) = l.list {
+            node.states.offscreen = r.bottom() <= view.y || r.y >= view.bottom();
+        }
+        let at = children
+            .iter()
+            .position(|n| n.rect.y > r.y + 0.5)
+            .unwrap_or(children.len());
+        children.insert(at, node);
     }
     Node::new(Id::Inspector, Role::Group, INSPECTOR_NAME, ins.rect).with(children)
+}
+
+/// Whether `c` is a row of the side pane's scrolling list, or a button on
+/// one.
+fn list_control(c: InspectorControl) -> bool {
+    matches!(
+        c,
+        InspectorControl::Target(_)
+            | InspectorControl::TargetOptions(_)
+            | InspectorControl::Tool(_)
+            | InspectorControl::Smaller
+            | InspectorControl::Kind(_)
+    )
 }
 
 /// One file's row, with its buttons. Without `links`, it has no link,
@@ -1666,17 +1724,11 @@ fn row(r: &RowIn, rect: Rect, offscreen: bool, links: bool) -> Node {
     n.with(children)
 }
 
-/// The wheel, as a menu of what it offers: the hub's words, then each
-/// segment of the ring; More holds its list while it is open, each group
-/// of it under its heading, and "Options…" last.
+/// The list of formats or tools over the window, as one menu: each group
+/// of it under its heading, and "Options…" last. The window has no ring;
+/// the floating drag-wheel is a window of its own.
 fn menu(wh: &WheelIn) -> Node {
     let w = wh.wheel;
-    let s = w.scale.max(0.01);
-    let (cx, cy) = w.center;
-    let around = |(x, y): (f32, f32), side: f32| {
-        let side = side * s;
-        Rect::new(cx + x * s - side / 2.0, cy + y * s - side / 2.0, side, side)
-    };
     let what = match wh.paths {
         [one] => one
             .file_name()
@@ -1685,97 +1737,52 @@ fn menu(wh: &WheelIn) -> Node {
         many => format!("{} files", many.len()),
     };
     let name = format!("{} {what}", w.kind.title());
-    let n = w.segments();
     let spot_item = |spot: Spot, name: String, rect: Rect| {
         Node::new(Id::WheelItem(spot), Role::MenuItem, name, rect)
             .focusable()
             .selected(wh.hover == Some(spot))
     };
-    let hub_words = if wh.hub.hint.is_empty() {
-        wh.hub.pair.clone()
-    } else {
-        format!("{}, {}", wh.hub.pair, wh.hub.hint)
-    };
-    // More's list, while it is open, each group of it under its heading.
-    let list_of = |title: &str| {
-        wh.flyout.map(|(rows, place)| {
-            let view = place.view();
-            let mut groups: Vec<Node> = vec![];
-            let mut k = 0;
-            for (row, r) in rows.iter().zip(&place.rows) {
-                let offscreen = r.bottom() <= view.y || r.y >= view.bottom();
-                let line = match row {
-                    wheel::FlyoutRow::Heading(title) => {
-                        groups.push(Node::new(
-                            Id::FlyoutGroup(k),
-                            Role::Group,
-                            (*title).to_owned(),
-                            *r,
-                        ));
-                        k += 1;
-                        continue;
-                    }
-                    wheel::FlyoutRow::Item(spot, item) => {
-                        spot_item(*spot, item_name(item, wh.text_only), *r)
-                    }
-                    // Always usable: it names the format its dialog is for.
-                    wheel::FlyoutRow::Options(ext) => {
-                        spot_item(Spot::Options, wheel::options_line(ext), *r)
-                    }
-                };
-                let mut line = line;
-                line.states.offscreen = offscreen;
-                match (row, groups.last_mut()) {
-                    (wheel::FlyoutRow::Item(..), Some(g)) => g.children.push(line),
-                    _ => groups.push(line),
+    let list = wh.flyout.map(|(rows, place)| {
+        let view = place.view();
+        let mut groups: Vec<Node> = vec![];
+        let mut k = 0;
+        for (row, r) in rows.iter().zip(&place.rows) {
+            let offscreen = r.bottom() <= view.y || r.y >= view.bottom();
+            let line = match row {
+                wheel::FlyoutRow::Heading(title) => {
+                    groups.push(Node::new(
+                        Id::FlyoutGroup(k),
+                        Role::Group,
+                        (*title).to_owned(),
+                        *r,
+                    ));
+                    k += 1;
+                    continue;
                 }
+                wheel::FlyoutRow::Item(spot, item) => {
+                    spot_item(*spot, item_name(item, wh.text_only), *r)
+                }
+                // Always usable: it names the format its dialog is for.
+                wheel::FlyoutRow::Options(ext) => {
+                    spot_item(Spot::Options, wheel::options_line(ext), *r)
+                }
+            };
+            let mut line = line;
+            line.states.offscreen = offscreen;
+            match (row, groups.last_mut()) {
+                (wheel::FlyoutRow::Item(..), Some(g)) => g.children.push(line),
+                _ => groups.push(line),
             }
-            Node::new(Id::Flyout, Role::Menu, title.to_owned(), place.rect).with(groups)
-        })
-    };
-    // The list alone is one menu: the formats and tools, in their groups.
-    if w.list_only {
-        let list = list_of("Formats and tools");
-        let rect = list
-            .as_ref()
-            .map_or(Rect::new(cx, cy, 0.0, 0.0), |l| l.rect);
-        return Node::new(Id::Wheel, Role::Menu, name, rect)
-            .focusable()
-            .with(list.into_iter().collect());
-    }
-    let mut items = vec![Node::new(
-        Id::WheelHub,
-        Role::Text,
-        hub_words,
-        around((0.0, 0.0), 2.0 * wheel::R_HUB),
-    )];
-    items.extend(w.items.iter().enumerate().map(|(i, item)| {
-        spot_item(
-            Spot::Inner(i),
-            item_name(item, wh.text_only),
-            around(wheel::label_point(i, n), R_OUTER - R_INNER),
-        )
-    }));
-    if w.has_more() {
-        let i = w.items.len();
-        let list = list_of("More");
-        items.push(
-            spot_item(
-                Spot::Inner(i),
-                "More".to_owned(),
-                around(wheel::label_point(i, n), R_OUTER - R_INNER),
-            )
-            .with(list.into_iter().collect()),
-        );
-    }
-    Node::new(
-        Id::Wheel,
-        Role::Menu,
-        name,
-        around((0.0, 0.0), 2.0 * R_OUTER),
-    )
-    .focusable()
-    .with(items)
+        }
+        Node::new(Id::Flyout, Role::Menu, "Formats and tools", place.rect).with(groups)
+    });
+    let (cx, cy) = w.center;
+    let rect = list
+        .as_ref()
+        .map_or(Rect::new(cx, cy, 0.0, 0.0), |l| l.rect);
+    Node::new(Id::Wheel, Role::Menu, name, rect)
+        .focusable()
+        .with(list.into_iter().collect())
 }
 
 /// The tree's id for Settings' control `c`: a ComboBox's, a
@@ -3230,7 +3237,7 @@ mod tests {
         assert!(link.states.focusable);
         assert!(link.patterns().invoke);
         let words = t.find(&Id::CreditText).unwrap();
-        assert_eq!(words.name, "Made with ❤️ by");
+        assert_eq!(words.name, "Made with love by");
         // Read after the status, before the footer's buttons, as drawn.
         let at = |id: &Id| t.children.iter().position(|c| c.id == *id).unwrap();
         let order = [
@@ -3784,98 +3791,40 @@ mod tests {
         }
     }
 
-    fn hub(pair: &str, hint: &str) -> wheel::HubLines {
-        wheel::HubLines {
-            pair: pair.into(),
-            hint: hint.into(),
+    /// A list as the window holds it: every item in its groups.
+    fn list_wheel(kind: WheelKind, items: Vec<Item>, code: &str, settable: &[&str]) -> Wheel {
+        Wheel {
+            kind,
+            origin: wheel::Origin::Window,
+            items: vec![],
+            flyout: wheel::grouped(items),
+            center: (700.0, 300.0),
+            scale: 1.0,
+            source_code: code.into(),
+            source_kind: None,
+            list_only: true,
+            settable: settable.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn photo(ext: &str) -> Item {
+        Item {
+            kind: Some(kiln_core::Kind::Image),
+            ..item(ext)
         }
     }
 
     #[test]
-    fn the_wheel_is_a_menu_of_plain_descriptions_with_its_hub_and_mores_list() {
+    fn the_list_is_one_menu_of_its_groups_with_a_footer_that_names_its_format() {
         let lines = empty_lines();
         let es = [entry("a.png", JobState::Idle)];
-        let w = Wheel {
-            kind: WheelKind::Convert,
-            origin: wheel::Origin::Window,
-            items: vec![item("jpg"), item("webp")],
-            flyout: wheel::grouped(vec![Item {
-                kind: Some(kiln_core::Kind::Image),
-                ..item("bmp")
-            }]),
-            center: (400.0, 300.0),
-            scale: 1.0,
-            source_code: "PNG".into(),
-            source_kind: None,
-            list_only: false,
-            settable: vec!["jpg".into(), "webp".into(), "bmp".into()],
-        };
+        let w = list_wheel(
+            WheelKind::Convert,
+            vec![photo("jpg"), photo("bmp")],
+            "PNG",
+            &["jpg", "bmp"],
+        );
         let paths = [es[0].path.clone()];
-        let h = hub("PNG \u{2192} WEBP", "about 410 KB");
-        let more_rows = w.flyout_rows(Some(Spot::Inner(1)));
-        let place = wheel::flyout_place(&w, &more_rows, Rect::new(0.0, 48.0, 1100.0, 672.0), 0.0);
-        let mut i = input(&lines, rows(&es));
-        i.wheel = Some(WheelIn {
-            wheel: &w,
-            paths: &paths,
-            hover: Some(Spot::Inner(1)),
-            hub: &h,
-            flyout: Some((&more_rows, &place)),
-            text_only: &|_| false,
-        });
-        let t = tree(&i);
-        sound(&t);
-        // Only the menu, after the title bar: the list behind it doesn't
-        // take the keys.
-        assert_eq!(t.children.len(), 2);
-        let menu = named(&t, Role::Menu, "Convert a.png");
-        // The hub reads first: what is lit and its estimate.
-        assert_eq!(menu.children[0].role, Role::Text);
-        assert_eq!(menu.children[0].name, "PNG \u{2192} WEBP, about 410 KB");
-        let jpg = named(menu, Role::MenuItem, &wheel::target_label("jpg"));
-        assert!(jpg.patterns().invoke);
-        let webp = named(menu, Role::MenuItem, &wheel::target_label("webp"));
-        assert!(webp.states.focused && webp.states.selected);
-        // More holds its list: each group under its heading, then
-        // Options for the format last lit.
-        let more = named(menu, Role::MenuItem, "More");
-        let list = named(more, Role::Menu, "More");
-        assert_eq!(list.rect, place.rect);
-        let images = named(list, Role::Group, "Photos");
-        named(images, Role::MenuItem, &wheel::target_label("bmp"));
-        let options = named(list, Role::MenuItem, "Options for WEBP\u{2026}");
-        assert_eq!(options.id, Id::WheelItem(Spot::Options));
-        assert!(options.patterns().invoke);
-        assert!(!options.states.disabled);
-    }
-
-    #[test]
-    fn the_list_alone_is_one_menu_of_its_groups_with_a_footer_that_names_its_format() {
-        let lines = empty_lines();
-        let es = [entry("a.png", JobState::Idle)];
-        let w = Wheel {
-            kind: WheelKind::Convert,
-            origin: wheel::Origin::Window,
-            items: vec![],
-            flyout: wheel::grouped(vec![
-                Item {
-                    kind: Some(kiln_core::Kind::Image),
-                    ..item("jpg")
-                },
-                Item {
-                    kind: Some(kiln_core::Kind::Image),
-                    ..item("bmp")
-                },
-            ]),
-            center: (700.0, 300.0),
-            scale: 1.0,
-            source_code: "PNG".into(),
-            source_kind: None,
-            list_only: true,
-            settable: vec!["jpg".into(), "bmp".into()],
-        };
-        let paths = [es[0].path.clone()];
-        let h = hub("PNG", "Pick a format");
         let check = |lit: Option<Spot>, name: &str| {
             let more_rows = w.flyout_rows(lit);
             let place =
@@ -3885,25 +3834,27 @@ mod tests {
                 wheel: &w,
                 paths: &paths,
                 hover: lit,
-                hub: &h,
                 flyout: Some((&more_rows, &place)),
                 text_only: &|_| false,
             });
             let t = tree(&i);
             sound(&t);
+            // Only the menu, after the title bar: the list of files behind
+            // it doesn't take the keys.
+            assert_eq!(t.children.len(), 2);
             let menu = named(&t, Role::Menu, "Convert a.png");
-            // No hub and no ring: the list's menu, its groups and the footer.
             let list = named(menu, Role::Menu, "Formats and tools");
             assert_eq!(list.rect, place.rect);
             let photos = named(list, Role::Group, "Photos");
-            named(photos, Role::MenuItem, &wheel::target_label("jpg"));
+            let jpg = named(photos, Role::MenuItem, &wheel::target_label("jpg"));
+            assert!(jpg.patterns().invoke);
             // Always usable, whatever is lit, and for the format it names.
             let footer = named(list, Role::MenuItem, name);
+            assert_eq!(footer.id, Id::WheelItem(Spot::Options));
             assert!(!footer.states.disabled && footer.patterns().invoke);
-            assert!(!menu.children.iter().any(|c| c.id == Id::WheelHub));
             if let Some(spot) = lit {
                 let lit_item = t.find(&Id::WheelItem(spot)).unwrap();
-                assert!(lit_item.states.selected);
+                assert!(lit_item.states.focused && lit_item.states.selected);
             }
         };
         check(None, "Options for JPG\u{2026}");
@@ -3911,35 +3862,15 @@ mod tests {
     }
 
     #[test]
-    fn mores_list_is_in_the_tree_only_while_it_is_open_and_says_what_is_scrolled_away() {
+    fn the_list_says_what_is_scrolled_away() {
         let lines = empty_lines();
-        let w = Wheel {
-            kind: WheelKind::Convert,
-            origin: wheel::Origin::Window,
-            items: vec![item("jpg")],
-            flyout: wheel::grouped((0..20).map(|_| item("bmp")).collect()),
-            center: (300.0, 300.0),
-            scale: 1.0,
-            source_code: "PNG".into(),
-            source_kind: None,
-            list_only: false,
-            settable: vec![],
-        };
+        let w = list_wheel(
+            WheelKind::Convert,
+            (0..20).map(|_| photo("bmp")).collect(),
+            "PNG",
+            &[],
+        );
         let paths = [PathBuf::from("a.png")];
-        let h = hub("PNG", "Pick a format");
-        let mut i = input(&lines, vec![]);
-        i.wheel = Some(WheelIn {
-            wheel: &w,
-            paths: &paths,
-            hover: None,
-            hub: &h,
-            flyout: None,
-            text_only: &|_| false,
-        });
-        let t = tree(&i);
-        let more = named(&t, Role::MenuItem, "More");
-        assert!(more.children.is_empty());
-        assert_eq!(named(&t, Role::Text, "PNG, Pick a format").role, Role::Text);
         // Open in a short window, the lines past its bottom are offscreen.
         let rows = w.flyout_rows(None);
         let place = wheel::flyout_place(&w, &rows, Rect::new(0.0, 0.0, 900.0, 300.0), 0.0);
@@ -3948,7 +3879,6 @@ mod tests {
             wheel: &w,
             paths: &paths,
             hover: Some(Spot::Flyout(0)),
-            hub: &h,
             flyout: Some((&rows, &place)),
             text_only: &|_| false,
         });
@@ -3961,28 +3891,15 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_for_many_files_says_how_many() {
+    fn a_list_for_many_files_says_how_many() {
         let lines = empty_lines();
-        let w = Wheel {
-            kind: WheelKind::Tools,
-            origin: wheel::Origin::Window,
-            items: vec![],
-            flyout: vec![],
-            center: (400.0, 300.0),
-            scale: 1.0,
-            source_code: "MIXED".into(),
-            source_kind: None,
-            list_only: false,
-            settable: vec![],
-        };
+        let w = list_wheel(WheelKind::Tools, vec![], "MIXED", &[]);
         let paths = [PathBuf::from("a.png"), PathBuf::from("b.png")];
-        let h = hub("MIXED", "Pick a tool");
         let mut i = input(&lines, vec![]);
         i.wheel = Some(WheelIn {
             wheel: &w,
             paths: &paths,
             hover: None,
-            hub: &h,
             flyout: None,
             text_only: &|_| false,
         });
@@ -3991,23 +3908,17 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_names_a_text_only_target_so() {
+    fn the_list_names_a_text_only_target_so() {
         let lines = empty_lines();
-        let w = Wheel {
-            kind: WheelKind::Convert,
-            origin: wheel::Origin::Window,
-            items: vec![item("docx"), item("png")],
-            flyout: wheel::grouped(vec![item("epub")]),
-            center: (400.0, 300.0),
-            scale: 1.0,
-            source_code: "PDF".into(),
-            source_kind: None,
-            list_only: false,
-            settable: vec![],
-        };
+        let (docx, png, epub) = (item("docx"), item("png"), item("epub"));
+        let w = list_wheel(
+            WheelKind::Convert,
+            vec![docx.clone(), png.clone(), epub.clone()],
+            "PDF",
+            &[],
+        );
         let paths = [PathBuf::from("a.pdf")];
         let rule = |ext: &str| ext == "docx" || ext == "epub";
-        let h = hub("PDF", "Pick a format");
         let rows = w.flyout_rows(None);
         let place = wheel::flyout_place(&w, &rows, Rect::new(0.0, 48.0, 1100.0, 672.0), 0.0);
         let mut i = input(&lines, vec![]);
@@ -4015,19 +3926,18 @@ mod tests {
             wheel: &w,
             paths: &paths,
             hover: None,
-            hub: &h,
             flyout: Some((&rows, &place)),
             text_only: &rule,
         });
         let t = tree(&i);
         sound(&t);
         let menu = named(&t, Role::Menu, "Convert a.pdf");
-        named(menu, Role::MenuItem, "DOCX (text only)");
-        named(menu, Role::MenuItem, "EPUB (text only)");
+        named(menu, Role::MenuItem, "DOCX (text and structure)");
+        named(menu, Role::MenuItem, "EPUB (text and structure)");
         // Another target is named for what it is.
         named(menu, Role::MenuItem, &wheel::target_label("png"));
-        assert_eq!(item_name(&w.items[0], &rule), "DOCX (text only)");
-        assert_eq!(item_name(&w.items[1], &rule), wheel::target_label("png"));
+        assert_eq!(item_name(&docx, &rule), "DOCX (text and structure)");
+        assert_eq!(item_name(&png, &rule), wheel::target_label("png"));
     }
 
     /// Settings as it opens at 800 x 600, the keyboard on `focus`.
@@ -4092,7 +4002,7 @@ mod tests {
         assert_eq!(theme.name, "Theme");
         assert_eq!(
             theme.help.as_deref(),
-            Some("System follows Windows' app mode.")
+            Some("Choose System to follow Windows' light or dark mode.")
         );
         let combo = t.find(&Id::Combo(Control::Theme)).unwrap();
         assert_eq!(combo.role, Role::ComboBox);
@@ -4352,12 +4262,12 @@ mod tests {
         let convert = named(&t, Role::Group, "Convert files");
         assert_eq!(
             convert.children[0].name,
-            "Drop files on the window, or choose Add files, then pick a format. The new file is saved next to the original."
+            "Drop files on the window, or choose Add files: they are selected, and you pick a format in the side pane or with Convert. The new file is saved next to the original."
         );
         let shortcuts = named(&t, Role::Group, "Shortcuts");
         assert_eq!(
             shortcuts.children[0].name,
-            "Enter: Convert the selected files"
+            "Enter: Formats for the selected files"
         );
         assert!(shortcuts
             .children
@@ -4676,7 +4586,7 @@ mod tests {
         assert_eq!(e.status.as_deref(), Some("Error"));
         assert!(named(d, Role::Button, "Convert").states.disabled);
         // The video's quality is four radio buttons: Small, High, Best
-        // and Original (no re-encode), the last on, each one a selection
+        // and Original (copies the video as it is), the last on, each one a selection
         // item with a name of its own.
         let group = named(d, Role::Group, "Quality");
         let names: Vec<(&str, bool)> = group
@@ -4690,7 +4600,7 @@ mod tests {
                 ("Small", false),
                 ("High", false),
                 ("Best", false),
-                ("Original (no re-encode)", true)
+                ("Original (copies the video as it is)", true)
             ]
         );
         assert!(group.children.iter().all(|c| c.role == Role::RadioButton
@@ -4754,12 +4664,19 @@ mod tests {
     /// JPG, and More.
     fn harbour_waiting() -> Inspector {
         let target = |ext: &str, estimate, suggested| Target {
+            settable: false,
+            text_only: false,
+            needs: None,
+            already: 0,
             ext: ext.to_owned(),
             why: kiln_core::describe_format(ext),
             estimate,
             suggested,
         };
         Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row: 0,
             facts: vec![
                 ("Size", "2.4 MB".to_owned()),
@@ -4771,15 +4688,11 @@ mod tests {
                 target("avif", Some(380_000), false),
                 target("jpg", None, false),
             ],
-            more: true,
             helper: None,
             reason: None,
             smaller: false,
         }
     }
-
-    /// How wide "More formats…" is at 13 px, near enough.
-    const MORE_W: f32 = 88.0;
 
     /// The inspector at the right of a window `size` holding `rows` files,
     /// laid out for `shape`.
@@ -4801,12 +4714,14 @@ mod tests {
         let shape = InspectorShape::Waiting {
             what_h: 18.0,
             facts: 3,
-            smaller: false,
-            targets: 3,
-            more: Some(MORE_W),
+            list: crate::layout::PaneList {
+                smaller_first: false,
+                targets: 3,
+                ..crate::layout::PaneList::default()
+            },
             buttons: 0,
         };
-        let (rect, il) = inspector_at(size, es.len(), shape);
+        let (rect, il) = inspector_at(size, es.len(), shape.clone());
         let mut i = input(&lines, rows(&es));
         i.size = size;
         i.row_links = false;
@@ -4835,13 +4750,10 @@ mod tests {
         let preview = t.find(&Id::InspectorPreview).unwrap();
         assert_eq!(preview.name, "Preview of harbour.png");
         assert_eq!((preview.role, preview.rect), (Role::Image, il.hero));
-        let more = t
-            .find(&Id::InspectorControl(InspectorControl::More))
-            .unwrap();
-        assert_eq!(more.name, "More formats for harbour.png");
-        // As wide as its words and a link's room past them, as drawn.
-        assert_eq!(more.rect, il.more.unwrap());
-        assert_eq!(more.rect.w, MORE_W + layout::LINK_PAD);
+        // No "More formats" link: every format is in the footer's list.
+        assert!(t
+            .find(&Id::InspectorControl(InspectorControl::Target(3)))
+            .is_none());
         // The texts are text: the file and each fact. A healthy file has no
         // line saying what its format is.
         named(&t, Role::Text, "harbour.png");
@@ -4849,7 +4761,7 @@ mod tests {
             !pane
                 .children
                 .iter()
-                .any(|c| c.name == "Lossless image with transparency"),
+                .any(|c| c.name == "Lossless, keeps transparency"),
             "no kind line under the name"
         );
         assert_eq!(named(&t, Role::Text, "Size 2.4 MB").rect, il.facts[0]);
@@ -4864,6 +4776,21 @@ mod tests {
         assert_eq!(folder.help.as_deref(), Some("C:\\photos\\2026"));
         assert!(folder.states.focusable && folder.patterns().invoke);
         assert_eq!(folder.rect.x, il.facts[2].x + layout::FACT_LABEL);
+        // It is read with the facts, before the heading under them (P-8).
+        let pos = |id: &Id| pane.children.iter().position(|c| c.id == *id).unwrap();
+        let heading = pane
+            .children
+            .iter()
+            .position(|c| c.name == crate::inspector::TURN_INTO)
+            .expect("the Convert to heading");
+        let folder_at = pos(&Id::InspectorControl(InspectorControl::Folder));
+        assert!(folder_at < heading, "{folder_at} after {heading}");
+        let size_at = pane
+            .children
+            .iter()
+            .position(|c| c.name == "Size 2.4 MB")
+            .unwrap();
+        assert!(size_at < folder_at);
         // Its buttons in reading order, which is the Tab order.
         use InspectorControl as C;
         let buttons: Vec<Id> = pane
@@ -4874,7 +4801,7 @@ mod tests {
             .collect();
         assert_eq!(
             buttons,
-            [C::Target(0), C::Target(1), C::Target(2), C::More].map(Id::InspectorControl)
+            [C::Target(0), C::Target(1), C::Target(2)].map(Id::InspectorControl)
         );
         let links: Vec<Id> = pane
             .children
@@ -4910,6 +4837,7 @@ mod tests {
             kept,
             note: None,
             options: false,
+            recycle: false,
             place: String::new(),
             smaller: false,
             again: vec![],
@@ -4937,15 +4865,14 @@ mod tests {
         );
         let waiting = harbour_waiting();
         assert_eq!(
-            inspector_name(C::More, &waiting, "harbour.png"),
-            "More formats for harbour.png"
-        );
-        assert_eq!(
             inspector_name(C::Target(1), &waiting, "harbour.png"),
             "Convert to AVIF, Very small, modern image, about 380 KB"
         );
         // Several files with no format in common offer each kind.
         let several = Inspector::Several {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             rows: vec![0, 1, 2],
             count: 3,
             mixed: false,
@@ -4953,24 +4880,28 @@ mod tests {
             kinds: "2 videos, 1 document".to_owned(),
             targets: vec![],
             none_shared: Some("These files have no format in common.".to_owned()),
-            offered: vec![("MP4".to_owned(), 2), ("DOCX".to_owned(), 1)],
-            more: false,
+            offered: vec![
+                (crate::inspector::Narrow::Code("MP4".to_owned()), 2),
+                (crate::inspector::Narrow::Code("DOCX".to_owned()), 1),
+            ],
             helper: None,
         };
         assert_eq!(
             inspector_name(C::Kind(0), &several, ""),
-            "Select only the 2 MP4 files"
+            "Select the 2 MP4 files"
         );
         assert_eq!(
             inspector_name(C::Kind(1), &several, ""),
-            "Select only the DOCX file"
+            "Select the DOCX file"
         );
         // Get is named for the helper app it gets, as the row's link is.
         let needs = Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row: 0,
             facts: vec![],
             targets: vec![],
-            more: false,
             helper: Some("Get FFmpeg"),
             reason: None,
             smaller: false,
@@ -4987,13 +4918,15 @@ mod tests {
         let lines = empty_lines();
         let es = [entry("clip.mkv", JobState::Idle)];
         let model = Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row: 0,
             facts: vec![
                 ("Size", "40 MB".to_owned()),
                 ("Folder", "videos".to_owned()),
             ],
             targets: vec![],
-            more: false,
             helper: Some("Get FFmpeg"),
             reason: None,
             smaller: false,
@@ -5002,12 +4935,14 @@ mod tests {
         let shape = InspectorShape::Waiting {
             what_h: 0.0,
             facts: 2,
-            smaller: false,
-            targets: 0,
-            more: None,
+            list: crate::layout::PaneList {
+                smaller_first: false,
+                targets: 0,
+                ..crate::layout::PaneList::default()
+            },
             buttons: 1,
         };
-        let (rect, il) = inspector_at(size, es.len(), shape);
+        let (rect, il) = inspector_at(size, es.len(), shape.clone());
         // It takes the button slot, after the facts.
         assert_eq!(
             inspector_controls(&model, &il),
@@ -5046,13 +4981,15 @@ mod tests {
             entry("b.mp4", JobState::Idle),
         ];
         let model = Inspector::Several {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             rows: vec![0, 1],
             count: 2,
             mixed: false,
             smaller: false,
             kinds: "2 videos".to_owned(),
             targets: vec![],
-            more: false,
             none_shared: Some(
                 "MP4 files need FFmpeg, which isn't installed. Use Get FFmpeg to download it."
                     .to_owned(),
@@ -5062,18 +4999,20 @@ mod tests {
         };
         let size = (1300.0, 760.0);
         let shape = InspectorShape::Several {
-            targets: 0,
+            list: crate::layout::PaneList {
+                smaller_first: false,
+                targets: 0,
+                ..crate::layout::PaneList::default()
+            },
             info: Some(layout::InfoShape {
                 message_h: 40.0,
                 titled: false,
                 actions: [0.0; 4],
                 count: 0,
             }),
-            smaller: false,
-            more: None,
             buttons: 1,
         };
-        let (rect, il) = inspector_at(size, es.len(), shape);
+        let (rect, il) = inspector_at(size, es.len(), shape.clone());
         // Get takes the button slot, where the kinds would be.
         assert_eq!(
             inspector_controls(&model, &il),
@@ -5117,32 +5056,40 @@ mod tests {
             entry("c.png", JobState::Idle),
         ];
         let target = |ext: &str| Target {
+            settable: false,
+            text_only: false,
+            needs: None,
+            already: 0,
             ext: ext.to_owned(),
             why: kiln_core::describe_format(ext),
             estimate: None,
             suggested: false,
         };
         let model = Inspector::Several {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             rows: vec![0, 1, 2],
             count: 3,
             mixed: false,
             smaller: false,
             kinds: "3 images".to_owned(),
             targets: vec![target("jpg"), target("pdf"), target("webp")],
-            more: true,
             none_shared: None,
             offered: vec![],
             helper: None,
         };
         let size = (1300.0, 760.0);
         let shape = InspectorShape::Several {
-            targets: 3,
+            list: crate::layout::PaneList {
+                smaller_first: false,
+                targets: 3,
+                ..crate::layout::PaneList::default()
+            },
             info: None,
-            smaller: false,
-            more: Some(MORE_W),
             buttons: 0,
         };
-        let (rect, il) = inspector_at(size, es.len(), shape);
+        let (rect, il) = inspector_at(size, es.len(), shape.clone());
         let mut i = input(&lines, rows(&es));
         i.size = size;
         i.row_links = false;
@@ -5155,10 +5102,7 @@ mod tests {
         });
         let t = tree(&i);
         sound(&t);
-        let more = named(&t, Role::Button, "More formats for 3 images");
-        assert_eq!(more.id, Id::InspectorControl(C::More));
-        assert_eq!(Some(more.rect), il.more);
-        // In reading order: the three formats, then More.
+        // In reading order: the three formats, and nothing after them.
         let pane = t.find(&Id::Inspector).unwrap();
         let order: Vec<&Id> = pane
             .children
@@ -5168,7 +5112,7 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            [C::Target(0), C::Target(1), C::Target(2), C::More]
+            [C::Target(0), C::Target(1), C::Target(2)]
                 .map(Id::InspectorControl)
                 .iter()
                 .collect::<Vec<_>>()
@@ -5181,7 +5125,7 @@ mod tests {
         let es = [entry("harbour.png", JobState::Idle)];
         let size = (1300.0, 760.0);
         let read = |model: &Inspector, shape: InspectorShape| {
-            let (rect, il) = inspector_at(size, es.len(), shape);
+            let (rect, il) = inspector_at(size, es.len(), shape.clone());
             let mut i = input(&lines, rows(&es));
             i.size = size;
             i.row_links = false;
@@ -5205,6 +5149,7 @@ mod tests {
             kept: Kept::Gone,
             note: Some((crate::model::GONE.to_owned(), crate::model::Tone::Crack)),
             options: false,
+            recycle: false,
             place: String::new(),
             smaller: false,
             again: vec![],
@@ -5233,10 +5178,12 @@ mod tests {
         assert!(pane.children.iter().all(|c| !c.name.contains("Drag")));
         // A file ruled out on adding: why, where what it is would be.
         let ruled_out = Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row: 0,
             facts: vec![("Size", "2.0 MB".to_owned())],
             targets: vec![],
-            more: false,
             helper: None,
             reason: Some((
                 "Isn't really a DOCX file".to_owned(),
@@ -5249,9 +5196,11 @@ mod tests {
             InspectorShape::Waiting {
                 what_h: 20.0,
                 facts: 1,
-                smaller: false,
-                targets: 0,
-                more: None,
+                list: crate::layout::PaneList {
+                    smaller_first: false,
+                    targets: 0,
+                    ..crate::layout::PaneList::default()
+                },
                 buttons: 0,
             },
         );
@@ -5287,13 +5236,15 @@ mod tests {
             &InspectorShape::Waiting {
                 what_h: 40.0,
                 facts: 3,
-                smaller: false,
-                targets: 3,
-                more: Some(MORE_W),
+                list: crate::layout::PaneList {
+                    smaller_first: false,
+                    targets: 3,
+                    ..crate::layout::PaneList::default()
+                },
                 buttons: 0,
             },
         );
-        assert!(il.targets.len() < 3 && il.more.is_none());
+        assert!(il.targets.len() < 3);
         let placed = inspector_controls(&model, &il);
         assert_eq!(placed.len(), il.targets.len());
         for (k, (c, r)) in placed.iter().enumerate() {
@@ -5339,7 +5290,6 @@ mod tests {
         sound(&t);
         assert_eq!(il.hero.h, 0.0);
         assert!(t.find(&Id::InspectorPreview).is_none());
-        assert!(t.find(&Id::InspectorControl(C::More)).is_none());
     }
 
     #[test]
@@ -5349,7 +5299,7 @@ mod tests {
         let es = [entry("harbour.png", JobState::Idle)];
         let size = (1300.0, 760.0);
         let read = |model: &Inspector, shape: InspectorShape, file: &str| {
-            let (rect, il) = inspector_at(size, es.len(), shape);
+            let (rect, il) = inspector_at(size, es.len(), shape.clone());
             let mut i = input(&lines, rows(&es));
             i.size = size;
             i.inspector = Some(InspectorIn {
@@ -5376,7 +5326,7 @@ mod tests {
             title_h: 40.0,
             hint_h: 50.0,
         };
-        let nothing = read(&Inspector::Nothing, nothing_shape, "");
+        let nothing = read(&Inspector::Nothing, nothing_shape.clone(), "");
         assert_eq!(
             texts(&nothing),
             [
@@ -5385,7 +5335,7 @@ mod tests {
             ]
         );
         // The key hint where it is drawn.
-        let (_, il) = inspector_at(size, es.len(), nothing_shape);
+        let (_, il) = inspector_at(size, es.len(), nothing_shape.clone());
         let rect_of = |pane: &Node, name: &str| named(pane, Role::Text, name).rect;
         assert_eq!(
             rect_of(&nothing, crate::inspector::NOTHING_HINT),
@@ -5407,7 +5357,7 @@ mod tests {
             figure: true,
             left: true,
         };
-        let pane = read(&converting, shape, "harbour.png");
+        let pane = read(&converting, shape.clone(), "harbour.png");
         assert_eq!(
             texts(&pane),
             [
@@ -5419,7 +5369,7 @@ mod tests {
         );
         // Progress only: Cancel is the row's, so the pane has no button.
         assert!(pane.children.iter().all(|c| c.role != Role::Button));
-        let (_, il) = inspector_at(size, es.len(), shape);
+        let (_, il) = inspector_at(size, es.len(), shape.clone());
         assert_eq!(rect_of(&pane, "Converting to WEBP"), il.line(0).unwrap());
         assert_eq!(rect_of(&pane, "38%"), il.line(1).unwrap());
         assert_eq!(rect_of(&pane, "About 2 min left"), il.line(3).unwrap());
@@ -5434,11 +5384,15 @@ mod tests {
             figure: false,
             left: false,
         };
-        let pane = read(&unknown, shape, "harbour.png");
+        let pane = read(&unknown, shape.clone(), "harbour.png");
         assert_eq!(texts(&pane), ["harbour.png", "Converting to WEBP"]);
         // Done: the InfoBar's title and message, Show in folder, Open,
         // Convert again.
         let target = |ext: &str| crate::inspector::Target {
+            settable: false,
+            text_only: false,
+            needs: None,
+            already: 0,
             ext: ext.to_owned(),
             why: None,
             estimate: None,
@@ -5451,6 +5405,7 @@ mod tests {
             kept: Kept::InFolder,
             note: None,
             options: false,
+            recycle: false,
             place: String::new(),
             smaller: false,
             again: vec![target("jpg"), target("pdf")],
@@ -5465,7 +5420,7 @@ mod tests {
             smaller: false,
             again: 2,
         };
-        let pane = read(&done, done_shape, "harbour.png");
+        let pane = read(&done, done_shape.clone(), "harbour.png");
         let message = "harbour.webp. 2.4 MB → 410 KB, 83% smaller.";
         assert_eq!(
             texts(&pane),
@@ -5476,7 +5431,7 @@ mod tests {
                 crate::inspector::CONVERT_AGAIN,
             ]
         );
-        let (_, il) = inspector_at(size, es.len(), done_shape);
+        let (_, il) = inspector_at(size, es.len(), done_shape.clone());
         let bar = il.info.clone().unwrap();
         assert_eq!(rect_of(&pane, crate::inspector::SAVED), bar.title);
         assert_eq!(rect_of(&pane, message), bar.message);
@@ -5495,6 +5450,9 @@ mod tests {
         // Several sharing nothing: how many, their kinds, why, and each
         // kind to pick.
         let several = Inspector::Several {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             rows: vec![0, 1, 2],
             count: 3,
             mixed: true,
@@ -5502,22 +5460,26 @@ mod tests {
             kinds: "2 videos, 1 document".to_owned(),
             targets: vec![],
             none_shared: Some("These files have no format in common.".to_owned()),
-            offered: vec![("MP4".to_owned(), 2), ("DOCX".to_owned(), 1)],
-            more: false,
+            offered: vec![
+                (crate::inspector::Narrow::Code("MP4".to_owned()), 2),
+                (crate::inspector::Narrow::Code("DOCX".to_owned()), 1),
+            ],
             helper: None,
         };
         let pane = read(
             &several,
             InspectorShape::Several {
-                targets: 2,
+                list: crate::layout::PaneList {
+                    smaller_first: false,
+                    targets: 2,
+                    ..crate::layout::PaneList::default()
+                },
                 info: Some(layout::InfoShape {
                     message_h: 20.0,
                     titled: false,
                     actions: [0.0; 4],
                     count: 0,
                 }),
-                smaller: false,
-                more: None,
                 buttons: 0,
             },
             "",
@@ -5531,8 +5493,8 @@ mod tests {
                 crate::inspector::ONE_KIND,
             ]
         );
-        named(&pane, Role::Button, "Select only the 2 MP4 files");
-        named(&pane, Role::Button, "Select only the DOCX file");
+        named(&pane, Role::Button, "Select the 2 MP4 files");
+        named(&pane, Role::Button, "Select the DOCX file");
         assert!(pane.children.iter().all(|c| c.id != Id::InspectorPreview));
         // Failed: the file, then its InfoBar with Retry and Show details
         // in it.
@@ -5553,7 +5515,7 @@ mod tests {
                 count: 2,
             },
         };
-        let pane = read(&failed, shape, "harbour.png");
+        let pane = read(&failed, shape.clone(), "harbour.png");
         assert_eq!(
             texts(&pane),
             [
@@ -5609,12 +5571,16 @@ mod tests {
         // (Without its picture, which goes first.)
         let top = 16.0 + layout::INSPECTOR_TITLE;
         let h = top + 4.0 + 20.0 + 4.0 + layout::INSPECTOR_FIGURE + 4.0 + 4.0 + 10.0 + 16.0;
-        let (said, il) = read(&converting, running, h);
+        let (said, il) = read(&converting, running.clone(), h);
         assert_eq!(said, ["harbour.png", "Converting to WEBP", "38%"]);
         assert_eq!(il.lines[3].h, 0.0);
         assert!(il.buttons.is_empty());
         // Room for the title alone: no line is read.
-        let (said, il) = read(&converting, running, 16.0 + layout::INSPECTOR_TITLE + 16.0);
+        let (said, il) = read(
+            &converting,
+            running.clone(),
+            16.0 + layout::INSPECTOR_TITLE + 16.0,
+        );
         assert_eq!(said, ["harbour.png"]);
         assert!(il.lines.iter().all(|r| r.h == 0.0));
         // Nothing selected, with room for the title but not the key hint
@@ -5623,9 +5589,17 @@ mod tests {
             title_h: 40.0,
             hint_h: 50.0,
         };
-        let (said, _) = read(&Inspector::Nothing, nothing, 32.0 + 40.0 + 8.0 + 40.0);
+        let (said, _) = read(
+            &Inspector::Nothing,
+            nothing.clone(),
+            32.0 + 40.0 + 8.0 + 40.0,
+        );
         assert_eq!(said, [crate::inspector::NOTHING_TITLE]);
-        let (said, _) = read(&Inspector::Nothing, nothing, 32.0 + 40.0 + 8.0 + 50.0);
+        let (said, _) = read(
+            &Inspector::Nothing,
+            nothing.clone(),
+            32.0 + 40.0 + 8.0 + 50.0,
+        );
         assert_eq!(
             said,
             [

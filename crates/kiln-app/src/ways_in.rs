@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::model::{Entry, JobState};
-use crate::wheel::{Offer, WheelKind};
+use crate::wheel::WheelKind;
 
 /// A row as the right-click menu sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,8 @@ pub enum MenuItem {
     Retry,
     /// A finished drag-wheel conversion's options sheet, to redo it.
     Options,
+    /// Sends the new file a finished conversion made to the Recycle Bin.
+    Recycle,
     Remove,
     AddFiles,
     Paste,
@@ -88,6 +90,7 @@ impl MenuItem {
             MenuItem::Stop => ("Cancel", String::new()),
             MenuItem::Retry => ("Retry", String::new()),
             MenuItem::Options => ("Options", String::new()),
+            MenuItem::Recycle => (crate::model::RECYCLE_NEW, String::new()),
             MenuItem::Remove => ("Remove from list", "Del".to_owned()),
             MenuItem::AddFiles => ("Add files…", "Ctrl+O".to_owned()),
             MenuItem::Paste => ("Paste", "Ctrl+V".to_owned()),
@@ -111,6 +114,7 @@ impl MenuItem {
             MenuItem::Wheel(WheelKind::Tools)
             | MenuItem::Stop
             | MenuItem::Options
+            | MenuItem::Recycle
             | MenuItem::Paste
             | MenuItem::Separator => None,
         }
@@ -184,6 +188,22 @@ pub fn with_options(mut items: Vec<MenuItem>, options: bool) -> Vec<MenuItem> {
     items
 }
 
+/// `items` for one finished row whose new file can go to the Recycle Bin
+/// (`recycle`): Move new file to Recycle Bin after Show in folder, with
+/// the row's own actions, never after Remove.
+pub fn with_recycle(mut items: Vec<MenuItem>, recycle: bool) -> Vec<MenuItem> {
+    if recycle {
+        let at = items
+            .iter()
+            .position(|&i| i == MenuItem::ShowInFolder)
+            .map(|i| i + 1)
+            .or_else(|| items.iter().position(|&i| i == MenuItem::CopyPath))
+            .unwrap_or(items.len());
+        items.insert(at, MenuItem::Recycle);
+    }
+    items
+}
+
 /// `items` with Make smaller where it applies to the selection
 /// (`smaller`), as the mock's menu has it: in Tools…' place, or after
 /// Convert to…, or first. The tools stay on the wheel.
@@ -232,8 +252,9 @@ pub fn fit_hint(available: f32, full: f32) -> &'static str {
     }
 }
 
-/// How long "Added 2 files." stays before the idle hint takes its place.
-pub const ADDED_FOR: Duration = Duration::from_secs(2);
+/// How long "Added 2 files." stays before the idle hint, or the count of
+/// the selected files, takes its place.
+pub const ADDED_FOR: Duration = Duration::from_secs(3);
 
 /// Whether an add's line gives way to the idle hint after [`ADDED_FOR`]:
 /// only the plain "Added 2 files.". A line that also says files were
@@ -257,7 +278,7 @@ pub const NOTHING_TO_PASTE: &str = "There are no files to paste.";
 /// `listed` files are listed, nothing is `running`, and the status says
 /// no more than the plain count (`plain`), or is what adding files said
 /// (`added` is how long ago, set only for a plain "Added 2 files.") and
-/// has been up for two seconds. While the side pane shows (`pane`) it is
+/// has been up for [`ADDED_FOR`]. While the side pane shows (`pane`) it is
 /// the instruction, and the footer has no hint.
 pub fn idle_hint(
     listed: usize,
@@ -289,17 +310,18 @@ pub fn status_wait(shown: Duration) -> Option<Duration> {
 
 /// What the footer says, given the `line` it would say otherwise: while
 /// several rows are selected, their count (`selected`), unless a job or
-/// export is `running` or the line is an `alert`, something that went
-/// wrong or didn't happen. A summary gives way to the count and comes
-/// back once the selection is one row or none.
+/// export is `running` or the line `stands`: something that went wrong or
+/// didn't happen, or "Added 2 files." in its first [`ADDED_FOR`]. A
+/// summary gives way to the count and comes back once the selection is
+/// one row or none.
 pub fn footer_line<'a>(
     line: &'a str,
     selected: Option<&'a str>,
     running: bool,
-    alert: bool,
+    stands: bool,
 ) -> &'a str {
     match selected {
-        Some(count) if !running && !alert => count,
+        Some(count) if !running && !stands => count,
         _ => line,
     }
 }
@@ -434,21 +456,22 @@ pub const ADD_FILES: &str = "Add files";
 /// The title of the Open dialog Add files shows.
 pub const ADD_FILES_TITLE: &str = "Add files";
 
-/// Whether a plain drop opens the format wheel at the drop point (spec
-/// 2.1): the files are all of one kind (`kinds`, how many kinds there
-/// are) and the convert wheel has something for them (`offer`). Mixed
-/// kinds, or nothing to offer, are just listed.
-pub fn drop_opens_wheel(offer: &Offer, kinds: usize) -> bool {
-    kinds == 1 && *offer == Offer::Choices
-}
-
 /// What the InfoBar at the top of the list says when `n` files of more
 /// than one kind arrive together: its title and message.
 pub fn mixed_drop_info(n: usize) -> (String, String) {
-    (
-        format!("{n} files added."),
-        "They don't share a format, so pick one file or one kind at a time.".to_owned(),
-    )
+    (format!("{n} files added."), MIXED_DROP.to_owned())
+}
+
+/// The footer's line while the selection shares no format to convert to,
+/// beside the greyed-out Convert (S-1).
+pub const MIXED_SELECTION: &str = "These files don't share a format. Select one kind.";
+
+/// The mixed drop InfoBar's message.
+const MIXED_DROP: &str = "They don't share a format, so pick one file or one kind at a time.";
+
+/// Whether an InfoBar's `message` is the mixed drop's.
+pub fn is_mixed_drop_message(message: &str) -> bool {
+    message == MIXED_DROP
 }
 
 /// How long files arriving by Open with, Send to, a second launch or Add
@@ -525,43 +548,6 @@ mod tests {
     use WheelKind::{Convert, Tools};
 
     const ALL: [WheelKind; 2] = [Convert, Tools];
-
-    #[test]
-    fn a_drop_of_one_kind_with_formats_opens_the_wheel() {
-        // One kind the wheel has something for: it opens.
-        assert!(drop_opens_wheel(&Offer::Choices, 1));
-        // Mixed kinds are listed, even with formats in common.
-        assert!(!drop_opens_wheel(&Offer::Choices, 2));
-        let mixed = Offer::Mixed(vec![("PNG".into(), 1), ("MP3".into(), 1)]);
-        assert!(!drop_opens_wheel(&mixed, 2));
-        // One kind with nothing to offer is listed, whatever the reason.
-        assert!(!drop_opens_wheel(&Offer::Unsupported("XYZ".into()), 1));
-        let helper = Offer::NeedsHelper("pandoc".into(), "MD".into());
-        assert!(!drop_opens_wheel(&helper, 1));
-        // Nothing dropped, nothing to open.
-        assert!(!drop_opens_wheel(&Offer::Nothing, 0));
-        assert!(!drop_opens_wheel(&Offer::Choices, 0));
-    }
-
-    #[test]
-    fn the_rule_meets_the_wheels_own_offer() {
-        use crate::wheel::{kinds_in, offer};
-        use kiln_core::{Availability, Kiln};
-        let kiln = Kiln::new();
-        let opens = |names: &[&str]| {
-            let paths: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
-            let o = offer(Convert, &kiln, &Availability::all(), &paths);
-            drop_opens_wheel(&o, kinds_in(&kiln, &paths))
-        };
-        assert!(opens(&["a.jpg", "b.jpg"]));
-        assert!(opens(&["a.jpg", "b.png"]));
-        assert!(opens(&["a.mp4"]));
-        // A JPG and an MP4: listed (mock "infobar").
-        assert!(!opens(&["a.jpg", "b.mp4"]));
-        // A type Kiln has nothing for.
-        assert!(!opens(&["a.xyz"]));
-        assert!(!opens(&["a.xyz", "b.xyz"]));
-    }
 
     #[test]
     fn a_plain_row_offers_its_wheels_and_remove() {
@@ -869,7 +855,7 @@ mod tests {
             None
         );
         assert_eq!(
-            idle_hint(2, false, added, plain, Some(ms(2000)), false),
+            idle_hint(2, false, added, plain, Some(ms(3000)), false),
             hint
         );
         // Nothing listed, something running, or a status worth keeping.
@@ -947,6 +933,11 @@ mod tests {
             footer_line(NOTHING_TO_PASTE, count, false, true),
             NOTHING_TO_PASTE
         );
+        // A drop's "Added 2 files." stands while it is fresh.
+        assert_eq!(
+            footer_line("Added 2 files.", Some("2 selected"), false, true),
+            "Added 2 files."
+        );
     }
 
     #[test]
@@ -977,9 +968,9 @@ mod tests {
     fn an_early_timer_waits_out_the_rest() {
         let ms = Duration::from_millis;
         assert_eq!(hint_wait(ms(0)), Some(ADDED_FOR));
-        assert_eq!(hint_wait(ms(1990)), Some(ms(10)));
-        assert_eq!(hint_wait(ms(2000)), None);
-        assert_eq!(hint_wait(ms(2500)), None);
+        assert_eq!(hint_wait(ms(2990)), Some(ms(10)));
+        assert_eq!(hint_wait(ms(3000)), None);
+        assert_eq!(hint_wait(ms(3500)), None);
     }
 
     #[test]

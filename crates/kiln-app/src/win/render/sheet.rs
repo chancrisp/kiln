@@ -96,10 +96,12 @@ impl Draw<'_> {
                 }
             }
             if let Some(card) = l.card {
-                self.tint(&card, radius::CONTROL, f.card.mica);
-                self.stroke(&card, radius::CONTROL, f.card_stroke);
-                let ink = if v.error { f.critical } else { f.text };
-                self.styled(v.result, Style::new(Ramp::BodyStrong), &l.result, ink)?;
+                let parts = kit::ResultCard {
+                    card,
+                    size: l.result,
+                    detail: l.detail,
+                };
+                self.result_card(&parts, v.result, v.detail, v.error, f)?;
             }
             if let Some(e) = l.expander {
                 let deg = if v.more_open { 180.0 } else { 0.0 };
@@ -131,6 +133,8 @@ impl Draw<'_> {
             }
             Ok(())
         })?;
+        // Scrolled, the cut at the top has the band's divider.
+        self.dialog_scroll_rule(&l.frame, l.scroll, f);
         // The rings after the content's clip closes: a full-width control's
         // ring has its sides.
         self.dialog_rings(&l.frame.content, &rings, f)?;

@@ -6,7 +6,7 @@ ones: a new format, a clearer error, a fix with a test.
 ## Before you start
 
 - Read [DESIGN.md](DESIGN.md) for anything visible. It covers the colours,
-  type, icons, the wheel and the voice rules.
+  type, icons, the drag-wheel and the voice rules.
 - Kiln is a clean-room project. Don't reference, decompile or copy the
   source, binaries, assets, icons or visual design of any other product.
   Work from Kiln's own requirements and DESIGN.md.
@@ -18,7 +18,7 @@ ones: a new format, a clearer error, a fix with a test.
 ## Setting up
 
 You need rustup with the MSVC toolchain. It installs the Rust that
-`rust-toolchain.toml` pins (1.98.1). Kiln still builds with Rust 1.88, which CI
+`rust-toolchain.toml` pins (1.98.1). Kiln still builds with Rust 1.92, which CI
 checks. The backend tests run real engines: put `ffmpeg`, `ffprobe` and
 `pandoc` on PATH, and install LibreOffice (Kiln finds it in Program Files).
 Calibre is needed for the e-book tests. Use the official Pandoc release. Some Linux distribution builds
@@ -31,7 +31,7 @@ cargo test --workspace
 
 `kiln-core` and `kiln-cli` build anywhere. `kiln-app` is Windows only, but
 its platform-independent parts are tested everywhere: theme, icons, layout,
-the file list, the wheel geometry, settings and copy path. To check the
+the file list, the drag-wheel geometry, settings and copy path. To check the
 Windows code from Linux:
 
 ```sh

@@ -48,6 +48,11 @@ impl InspectorUi {
         self.panel.as_ref()
     }
 
+    /// The same, to scroll its list.
+    pub fn panel_mut(&mut self) -> Option<&mut Panel> {
+        self.panel.as_mut()
+    }
+
     /// What it showed before, with how far that had faded in.
     pub fn prev(&self) -> Option<&(Panel, f32)> {
         self.prev.as_ref()
@@ -292,9 +297,67 @@ pub(in crate::win) struct Panel {
     /// What it shows, by the files themselves: whether new content is
     /// another page (`new_content`), and whether its rows still hold them.
     shows: Shows,
+    /// What it was laid out from, so its list can be laid out again as it
+    /// scrolls: its shape and its title's height.
+    shape: layout::InspectorShape,
+    title: Option<f32>,
+}
+
+/// Whether control `c` is a row of the side pane's scrolling list, or a
+/// button on one.
+pub(in crate::win) fn in_pane_list(c: InspectorControl) -> bool {
+    matches!(
+        c,
+        InspectorControl::Target(_)
+            | InspectorControl::TargetOptions(_)
+            | InspectorControl::Tool(_)
+            | InspectorControl::Smaller
+            | InspectorControl::Kind(_)
+    )
 }
 
 impl Panel {
+    /// Its list scrolled to `scroll`, as far as it goes: laid out again,
+    /// with its controls where that puts them. Whether it moved.
+    pub fn scroll_to(&mut self, scroll: f32) -> bool {
+        let before = self.layout.list_scroll;
+        let l = layout::inspector_layout_at(&self.rect, &self.shape, self.title, scroll);
+        if (l.list_scroll - before).abs() < 0.01 {
+            return false;
+        }
+        self.controls = a11y::inspector_controls(&self.model, &l);
+        self.layout = l;
+        true
+    }
+
+    /// Scroll just far enough that control `c`'s row shows whole in the
+    /// list. Whether it moved.
+    pub fn keep_in_view(&mut self, c: InspectorControl) -> bool {
+        let (Some(view), true) = (self.layout.list, in_pane_list(c)) else {
+            return false;
+        };
+        // A format's Options button shows with its row.
+        let row = match c {
+            InspectorControl::TargetOptions(k) => InspectorControl::Target(k),
+            c => c,
+        };
+        let Some(r) = self.rect_of(row) else {
+            return false;
+        };
+        let scroll = self.layout.list_scroll;
+        if r.y < view.y {
+            self.scroll_to(scroll - (view.y - r.y))
+        } else if r.bottom() > view.bottom() {
+            self.scroll_to(scroll + (r.bottom() - view.bottom()))
+        } else {
+            false
+        }
+    }
+
+    /// Whether `(x, y)` is on its list's visible region.
+    pub fn on_list(&self, x: f32, y: f32) -> bool {
+        self.layout.list.is_some_and(|v| v.contains(x, y))
+    }
     /// Whether the rows it draws by their place in the list still hold the
     /// files it shows in `entries`. Once rows came or went above them, it
     /// would show other files.
@@ -322,10 +385,14 @@ impl Panel {
         self.controls.iter().find(|(k, _)| *k == c).map(|(_, r)| *r)
     }
 
-    /// The control under a point.
+    /// The control under a point. A row of the list takes it only where
+    /// the list shows it, and a format's Options button, over its row,
+    /// takes it before the row.
     pub fn control_at(&self, x: f32, y: f32) -> Option<InspectorControl> {
         self.controls
             .iter()
+            .rev()
+            .filter(|(c, _)| !in_pane_list(*c) || self.layout.list.is_none() || self.on_list(x, y))
             .find(|(_, r)| r.contains(x, y))
             .map(|(c, _)| *c)
     }
@@ -428,6 +495,137 @@ impl App {
             .is_some_and(|(drawn, ..)| drawn.contains(x, y))
     }
 
+    /// Whether `(x, y)` is on the side pane's list, while the pane carries
+    /// the actions, as it is drawn.
+    pub(in crate::win) fn on_panel_list(&self, x: f32, y: f32) -> bool {
+        let (Some(p), Some((_, dx, dy))) =
+            (self.live_panel(), self.inspector_shift(Instant::now()))
+        else {
+            return false;
+        };
+        p.on_list(x - dx, y - dy)
+    }
+
+    /// The mouse wheel turned `notches` over the side pane's list: the
+    /// list scrolls as the file list does, within its rows.
+    pub(in crate::win) fn panel_scroll(&mut self, notches: f32) {
+        let moved = self.inspector_ui.panel_mut().is_some_and(|p| {
+            let to = p.layout.list_scroll - notches * layout::ROW_HEIGHT;
+            p.scroll_to(to)
+        });
+        if moved {
+            self.inspector_ui.point(None);
+            self.invalidate();
+        }
+    }
+
+    /// Keep inspector control `c`, which the keyboard just came to, in
+    /// view in the side pane's list.
+    pub(in crate::win) fn panel_keep_in_view(&mut self, c: InspectorControl) {
+        if self
+            .inspector_ui
+            .panel_mut()
+            .is_some_and(|p| p.keep_in_view(c))
+        {
+            self.invalidate();
+        }
+    }
+
+    /// With the side pane showing, put the keyboard on its list, where
+    /// `kind` starts: the first format (or Make smaller, the suggestion),
+    /// or the first tool. Whether it did; with no pane, or nothing of
+    /// that kind in it, the caller opens the list over the window instead.
+    pub(in crate::win) fn focus_pane_list(&mut self, kind: WheelKind) -> bool {
+        use InspectorControl as C;
+        let Some(p) = self.live_panel() else {
+            return false;
+        };
+        let placed = |c: InspectorControl| p.rect_of(c).is_some();
+        let first = match kind {
+            WheelKind::Convert => p
+                .controls
+                .iter()
+                .map(|(c, _)| *c)
+                .find(|c| matches!(c, C::Target(_) | C::Smaller | C::Kind(_))),
+            WheelKind::Tools => {
+                let smaller_in_tools = match &p.model {
+                    insp::Inspector::Waiting {
+                        smaller_in_tools, ..
+                    }
+                    | insp::Inspector::Several {
+                        smaller_in_tools, ..
+                    } => *smaller_in_tools,
+                    _ => false,
+                };
+                [C::Smaller, C::Tool(0)]
+                    .into_iter()
+                    .filter(|c| *c != C::Smaller || smaller_in_tools)
+                    .find(|c| placed(*c))
+            }
+        };
+        let Some(c) = first.filter(|c| in_pane_list(*c)) else {
+            return false;
+        };
+        self.button_focus = Some(FocusButton::Inspector(c));
+        self.files.keyboard_used();
+        self.panel_keep_in_view(c);
+        self.invalidate();
+        true
+    }
+
+    /// A key while the keyboard is on `c`, a row of the side pane's list
+    /// or a format's Options button. Up and Down go to the row above or
+    /// below, Page Up and Page Down a list's height, Home and End to the
+    /// first and last row; Right goes from a format to its Options
+    /// button and Left back. The row it comes to is scrolled into view.
+    /// Whether the key was the list's.
+    pub(in crate::win) fn pane_list_key(&mut self, c: InspectorControl, key: VIRTUAL_KEY) -> bool {
+        use InspectorControl as C;
+        let Some(p) = self.live_panel() else {
+            return false;
+        };
+        if !in_pane_list(c) || p.layout.list.is_none() {
+            return false;
+        }
+        // The rows, top to bottom; an Options button stands for its row.
+        let rows: Vec<InspectorControl> = p
+            .controls
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| in_pane_list(*k) && !matches!(k, C::TargetOptions(_)))
+            .collect();
+        let row = match c {
+            C::TargetOptions(k) => C::Target(k),
+            c => c,
+        };
+        let Some(at) = rows.iter().position(|r| *r == row) else {
+            return false;
+        };
+        let page = p.layout.list.map_or(1, |v| {
+            ((v.h / (layout::TARGET_HEIGHT + 4.0)).floor() as usize).max(1)
+        });
+        let has_options = |k: usize| p.rect_of(C::TargetOptions(k)).is_some();
+        let last = rows.len() - 1;
+        let to = match key {
+            VK_UP => rows[at.saturating_sub(1)],
+            VK_DOWN => rows[(at + 1).min(last)],
+            VK_PRIOR => rows[at.saturating_sub(page)],
+            VK_NEXT => rows[(at + page).min(last)],
+            VK_HOME => rows[0],
+            VK_END => rows[last],
+            VK_RIGHT => match c {
+                C::Target(k) if has_options(k) => C::TargetOptions(k),
+                c => c,
+            },
+            VK_LEFT => row,
+            _ => return false,
+        };
+        self.button_focus = Some(FocusButton::Inspector(to));
+        self.panel_keep_in_view(to);
+        self.invalidate();
+        true
+    }
+
     /// The inspector control drawn at `(x, y)`, while it carries the
     /// actions.
     pub(in crate::win) fn panel_control_at(&self, x: f32, y: f32) -> Option<InspectorControl> {
@@ -493,12 +691,44 @@ impl App {
                     .tools
                     .contains(&kiln_core::Tool::Smaller)
             };
+            // A saved result can go to the Recycle Bin where it is a file
+            // of its own, no listed file's original.
+            let listed: Vec<&Path> = self
+                .files
+                .entries()
+                .iter()
+                .map(|e| e.path.as_path())
+                .collect();
+            let recycle_of = |e: &model::Entry| {
+                !saving.contains(&e.path) && !model::recyclable(e, &listed).is_empty()
+            };
+            // The tools as the wheel offers them, and the formats whose
+            // options dialog has something to set.
+            let tools_of = |es: &[&model::Entry]| {
+                let paths: Vec<&Path> = es.iter().map(|e| e.path.as_path()).collect();
+                crate::wheel::offered(kiln, &paths, available).tools
+            };
+            let settable_of = |es: &[&model::Entry], ext: &str| {
+                let paths: Vec<PathBuf> = es.iter().map(|e| e.path.clone()).collect();
+                self.sheet_formats(&paths, ext)
+                    .is_some_and(|(_, _, knobs)| !knobs.is_empty())
+            };
+            // The formats the files become by way of their text, which a
+            // row says as the wheel does.
+            let text_only_of = |es: &[&model::Entry], ext: &str| {
+                let paths: Vec<PathBuf> = es.iter().map(|e| e.path.clone()).collect();
+                model::text_only_for(kiln, &paths, ext)
+            };
             let look = insp::Lookups {
                 kind_of: &kind,
                 size_of: &size,
                 note_of: &note,
                 saving_of: &saving_of,
                 smaller_of: &smaller_of,
+                recycle_of: &recycle_of,
+                tools_of: &tools_of,
+                settable_of: &settable_of,
+                text_only_of: &text_only_of,
             };
             insp::inspect(&self.files, &look)
         };
@@ -525,22 +755,22 @@ impl App {
             renderer.inspector_text_height(s, how, width)
         };
         let button_w = |s: &str| renderer.inspector_button_width(s);
-        let shape = layout::inspector_shape(
-            &model,
-            &nothing,
-            renderer.inspector_button_width(insp::MORE_FORMATS),
-            &measure,
-            &button_w,
-        );
+        let shape = layout::inspector_shape(&model, &nothing, &measure, &button_w);
         // A file's name takes a second line of the title when it needs one.
         let name = model
             .file_row()
             .and_then(|row| entries.get(row))
             .map_or("", |e| e.name.as_str());
         let title = layout::inspector_title_height(&model, name, &measure);
-        let il = layout::inspector_layout_titled(&rect, &shape, title);
-        let controls = a11y::inspector_controls(&model, &il);
         let fresh = self.inspector_ui.is_fresh(&shows);
+        // The same files keep their list where it was scrolled to; new
+        // ones start at its top.
+        let scroll = match self.inspector_ui.panel() {
+            Some(p) if !fresh => p.layout.list_scroll,
+            _ => 0.0,
+        };
+        let il = layout::inspector_layout_at(&rect, &shape, title, scroll);
+        let controls = a11y::inspector_controls(&model, &il);
         let old = self.inspector_ui.show(Panel {
             rect,
             model,
@@ -548,6 +778,8 @@ impl App {
             layout: il,
             controls,
             shows,
+            shape,
+            title,
         });
         self.panel_lost();
         // New content rises in as what was there fades out, from as far as
@@ -639,8 +871,7 @@ impl App {
 
     /// Do what inspector control `c` is for, from a click, a key
     /// (`keyboard`) or an assistive tool. A format converts the files the
-    /// inspector shows; More
-    /// opens the format choice for them; a kind narrows the selection to
+    /// inspector shows; a kind narrows the selection to
     /// its files; Get opens the download page of the helper app they wait
     /// on; the buttons do what the row's own would.
     pub(in crate::win) fn panel_act(&mut self, c: InspectorControl, keyboard: bool) {
@@ -649,7 +880,6 @@ impl App {
         let Some(p) = self.live_panel() else {
             return;
         };
-        let at = p.rect_of(c);
         let model = p.model.clone();
         let path = |app: &App, i: usize| app.files.entries().get(i).map(|e| e.path.clone());
         match (c, &model) {
@@ -662,6 +892,35 @@ impl App {
                         insp::Picks::Selection => self.selected_paths(),
                     };
                     self.choose_format(ext, paths);
+                }
+            }
+            // A format's Options button: its options dialog, for the
+            // files its row is for; the dialog's Convert converts.
+            (C::TargetOptions(_), _) => {
+                if let Some((ext, picks)) = model.format_pick(c) {
+                    let paths = match picks {
+                        insp::Picks::Row(row) => path(self, row).into_iter().collect(),
+                        insp::Picks::Selection => self.selected_paths(),
+                    };
+                    let ext = ext.to_owned();
+                    if !paths.is_empty() {
+                        self.open_sheet_for(&ext, paths, keyboard);
+                    }
+                }
+            }
+            // A tool runs, or opens its dialog first, as the list's does.
+            (C::Tool(_), _) => {
+                if let Some((tool, kind, picks)) = model.tool_pick(c) {
+                    let paths = match picks {
+                        insp::Picks::Row(row) => path(self, row).into_iter().collect(),
+                        insp::Picks::Selection => self.selected_paths(),
+                    };
+                    if !paths.is_empty() {
+                        match self.files.convert_busy(&paths) {
+                            Some(why) => self.alert(why.to_owned()),
+                            None => self.start(Action::Tool(tool, kind), paths, None),
+                        }
+                    }
                 }
             }
             // Make smaller runs at once on the file or the selection.
@@ -679,29 +938,10 @@ impl App {
                 let paths = self.selected_paths();
                 self.make_smaller(paths);
             }
-            // More opens the choice for the file.
-            (C::More, I::Waiting { row, .. }) => {
-                if let Some(file) = path(self, *row) {
-                    let from = at.map_or_else(
-                        || self.row_centre(*row),
-                        |r| (r.x + r.w / 2.0, r.y + r.h / 2.0),
-                    );
-                    self.open_choice(WheelKind::Convert, vec![file], from, keyboard);
-                }
-            }
-            // Every selected file, as their shared formats are.
-            (C::More, I::Several { rows, .. }) => {
-                let from = at
-                    .map(|r| (r.x + r.w / 2.0, r.y + r.h / 2.0))
-                    .or_else(|| rows.first().map(|&i| self.row_centre(i)));
-                if let Some(from) = from {
-                    let paths = self.selected_paths();
-                    self.open_choice(WheelKind::Convert, paths, from, keyboard);
-                }
-            }
             (C::Kind(k), I::Several { offered, .. }) => {
-                if let Some((code, _)) = offered.get(k) {
-                    self.select_kind(code, keyboard);
+                if let Some((narrow, _)) = offered.get(k) {
+                    let narrow = narrow.clone();
+                    self.select_kind(&narrow, keyboard);
                 }
             }
             // The row's own way to get its helper app. Several files are
@@ -734,6 +974,7 @@ impl App {
             (C::Retry, I::Failed { row, .. }) => self.retry_row(*row),
             (C::ShowDetails, I::Failed { row, .. }) => self.show_details(*row),
             (C::Open, I::Done { row, .. }) => self.open_result(*row),
+            (C::Recycle, I::Done { row, .. }) => self.recycle_result(*row),
             // The folder the file is in, with the file selected in it.
             (C::Folder, I::Waiting { row, .. }) => self.show_row(*row),
             _ => {}
@@ -769,13 +1010,18 @@ impl App {
 
     /// Narrow the selection to its files of type `code`, as the inspector
     /// offers when several files share no format.
-    pub(in crate::win) fn select_kind(&mut self, code: &str, keyboard: bool) {
+    pub(in crate::win) fn select_kind(&mut self, narrow: &insp::Narrow, keyboard: bool) {
         let entries = self.files.entries();
+        let kiln = &self.kiln;
+        let of = |e: &model::Entry| match narrow {
+            insp::Narrow::Code(code) => insp::type_code(e) == code,
+            insp::Narrow::Kind(kind) => kind_of(kiln, e) == *kind,
+        };
         let rows: Vec<usize> = self
             .files
             .selection()
             .into_iter()
-            .filter(|&i| entries.get(i).is_some_and(|e| insp::type_code(e) == code))
+            .filter(|&i| entries.get(i).is_some_and(&of))
             .collect();
         let Some(&first) = rows.first() else {
             return;
@@ -797,7 +1043,7 @@ mod tests {
     fn page_of(model: insp::Inspector, paths: &[&Path]) -> Panel {
         let rect = layout::Rect::new(0.0, 0.0, 300.0, 500.0);
         let nothing = "keys".to_owned();
-        let shape = layout::inspector_shape(&model, &nothing, 40.0, &|_, _| 20.0, &|_| 80.0);
+        let shape = layout::inspector_shape(&model, &nothing, &|_, _| 20.0, &|_| 80.0);
         let laid = layout::inspector_layout(&rect, &shape);
         let controls = a11y::inspector_controls(&model, &laid);
         let shows = Shows::of(&model, paths.iter().copied());
@@ -808,6 +1054,8 @@ mod tests {
             layout: laid,
             controls,
             shows,
+            shape,
+            title: None,
         }
     }
 

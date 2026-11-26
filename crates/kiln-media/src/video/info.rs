@@ -272,13 +272,19 @@ fn lead_in(trak: &[u8], media_scale: u32) -> Option<f64> {
     let mut offsets = offsets
         .iter()
         .flat_map(|&(count, off)| std::iter::repeat_n(off, count as usize));
+    // The track's own sample count bounds the walk: a damaged `stts` can
+    // claim billions of samples a time delta of 0 never moves past. (An
+    // `stz2` in place of `stsz` leaves it unbounded, as it was.)
+    let samples = child(stbl, b"stsz")
+        .and_then(|b| be32(b, 8))
+        .unwrap_or(u32::MAX);
     let (mut dts, mut sample) = (0i64, 0u32);
     let (mut earliest, mut key) = (i64::MAX, None);
     'walk: for &(count, delta) in &deltas {
         for _ in 0..count {
             // A frame shown before the start, or the key frame a copy
             // starts at, is decoded no later than the start.
-            if dts > start {
+            if dts > start || sample >= samples {
                 break 'walk;
             }
             sample += 1;

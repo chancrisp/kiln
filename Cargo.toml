@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kiln-core", "crates/kiln-cli", "crates/kiln-app", "crates/kiln-media", "crates/kiln-lame"]
+members = ["crates/kiln-core", "crates/kiln-cli", "crates/kiln-app", "crates/kiln-media", "crates/kiln-lame", "crates/kiln-doc"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,7 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 # Kiln's crates are built only into Kiln, never published to crates.io.
 publish = false
-rust-version = "1.88"
+rust-version = "1.92"
 
 [workspace.dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "ico", "tga", "qoi", "pnm"] }
@@ -21,6 +21,7 @@ assert_cmd = "2"
 predicates = "3"
 kiln-core = { path = "crates/kiln-core" }
 kiln-media = { path = "crates/kiln-media" }
+kiln-doc = { path = "crates/kiln-doc" }
 lopdf = { version = "0.42", default-features = false }
 
 # The rust-version above is the floor of the locked dependencies, and Clippy
@@ -49,6 +50,55 @@ debug = false
 [profile.dev.package.libflac-sys]
 opt-level = 1
 
+# The pictures of a PDF are decoded and scaled by these; at opt-level 0 a 12
+# megapixel photo takes seconds.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package."zune-jpeg@0.5.15"]
+opt-level = 2
+[profile.dev.package."zune-core@0.5.3"]
+opt-level = 2
+
+# Typst lays out in a debug build about thirty times slower than a release
+# build, which makes the document engine's PDF tests crawl. These are the
+# crates that do the layout, the shaping and the PDF writing (cargo takes no
+# wildcard, so each is named).
+[profile.dev.package.typst-layout]
+opt-level = 2
+[profile.dev.package.typst-library]
+opt-level = 2
+[profile.dev.package.typst-realize]
+opt-level = 2
+[profile.dev.package.typst-eval]
+opt-level = 2
+[profile.dev.package.typst-syntax]
+opt-level = 2
+[profile.dev.package.typst-utils]
+opt-level = 2
+[profile.dev.package.typst-pdf]
+opt-level = 2
+[profile.dev.package.krilla]
+opt-level = 2
+[profile.dev.package.comemo]
+opt-level = 2
+[profile.dev.package.rustybuzz]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2
+[profile.dev.package.subsetter]
+opt-level = 2
+[profile.dev.package.unicode-bidi]
+opt-level = 2
+
+# The speed and memory of the PDF writer are measured with the release code
+# but without link-time optimisation, which is far quicker to build:
+# cargo test -p kiln-doc --profile timing --test pdf -- --ignored --nocapture timing
+[profile.timing]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug = false
+
 # Symphonia 0.5.5 with the fixes the fuzzers called for: panics on damaged
 # files (see crates/kiln-media/vendor/README.md for each change).
 [patch.crates-io]
@@ -61,3 +111,57 @@ symphonia-format-mkv = { path = "crates/kiln-media/vendor/symphonia-format-mkv" 
 symphonia-format-ogg = { path = "crates/kiln-media/vendor/symphonia-format-ogg" }
 symphonia-metadata = { path = "crates/kiln-media/vendor/symphonia-metadata" }
 symphonia-format-riff = { path = "crates/kiln-media/vendor/symphonia-format-riff" }
+
+# pdf-extract 0.12.1 that tells its output which font each run of text is set in,
+# so bold and italic can be read: see vendor/pdf-extract/PATCHES.md.
+pdf-extract = { path = "vendor/pdf-extract" }
+
+# Typst 0.15.1 with hayagriva's `archive` feature (the CC-BY-SA-3.0 CSL styles and locales)
+# left out of the build: see vendor/typst-library/PATCHES.md.
+typst-library = { path = "vendor/typst-library" }
+
+# The document engine's zip tests deflate and inflate hundreds of megabytes;
+# the zip crate inflates through zlib-rs and checks with crc32fast.
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+# The Typst stack (layout, shaping and the PDF writer) is built for size. These
+# crates are used by the document engine only; cargo takes no wildcard, so each
+# is named. The sizes and PDF timings behind the choice of "s" are in
+# vendor/typst-library/PATCHES.md.
+[profile.release.package.typst]
+opt-level = "s"
+[profile.release.package.typst-library]
+opt-level = "s"
+[profile.release.package.typst-eval]
+opt-level = "s"
+[profile.release.package.typst-layout]
+opt-level = "s"
+[profile.release.package.typst-realize]
+opt-level = "s"
+[profile.release.package.typst-syntax]
+opt-level = "s"
+[profile.release.package.typst-utils]
+opt-level = "s"
+[profile.release.package.typst-pdf]
+opt-level = "s"
+[profile.release.package.typst-html]
+opt-level = "s"
+[profile.release.package.typst-svg]
+opt-level = "s"
+[profile.release.package.krilla]
+opt-level = "s"
+[profile.release.package.krilla-svg]
+opt-level = "s"
+[profile.release.package.pdf-writer]
+opt-level = "s"
+[profile.release.package.subsetter]
+opt-level = "s"
+[profile.release.package.comemo]
+opt-level = "s"
+[profile.release.package.rustybuzz]
+opt-level = "s"
+[profile.release.package.hypher]
+opt-level = "s"

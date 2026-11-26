@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/readme/banner-monokai.png" alt="Kiln's window in the Monokai theme, with the format wheel open over a photo" width="820">
+<img src="docs/readme/main-window-monokai.png" alt="Kiln's window in the Monokai theme: five files in the list, and the selected photo in the side pane with the formats it can become" width="820">
 
 A file converter for Windows 10 and 11.
 
@@ -15,19 +15,19 @@ A file converter for Windows 10 and 11.
 ## What is Kiln?
 
 Kiln turns one kind of file into another, and makes files smaller. Drop files
-on its window and a wheel of the formats they can become opens where they
-landed. Pick one, and the new file is saved next to the original, with
-**Show in folder** on its row.
+on its window and they are listed and selected, with the formats they can
+become in the side pane. Pick one, and the new file is saved next to the
+original, with **Show in folder** on its row.
 
 ## Features
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="docs/readme/format-choice-monokai.png" alt="The format wheel open over a JPG, with Make smaller first and More last" width="400"><br><b>The wheel</b><br>Opens where the files land, with the formats they can become. <b>Make smaller</b> comes first where it works, and <b>More</b> has every other format and the tools.</td>
     <td width="50%" valign="top"><img src="docs/readme/main-window-monokai.png" alt="Kiln's window: five files in the list, and the selected photo in the side pane with the formats it can become" width="400"><br><b>The side pane</b><br>In a wide window, the selected file's picture, what it is, the formats it can become with an estimate, and what happened to it.</td>
+    <td width="50%" valign="top"><img src="docs/readme/format-list-monokai.png" alt="The side pane's list for a JPG scrolled to Other formats and Tools, a format's Options button at the right of its row" width="400"><br><b>Every format</b><br>The side pane's list scrolls through every format the files can become, then the tools. A format with settings has an <b>Options</b> button on its row.</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/readme/make-smaller-monokai.png" alt="The Make smaller dialog for a 2.1 MB JPG: Max size 1 MB, About 994 KB, Keeps 3000 by 2000" width="400"><br><b>Make smaller</b><br>Video, photos and PDF in the same format, at or under a size you pick, with an estimate before it starts.</td>
+    <td width="50%" valign="top"><img src="docs/readme/make-smaller-monokai.png" alt="The Make smaller dialog for a 2.1 MB JPG: Max size 1 MB, About 990 KB, Keeps 3000 by 2000" width="400"><br><b>Make smaller</b><br>Video, photos and PDF in the same format, at or under a size you pick, with an estimate before it starts.</td>
     <td width="50%" valign="top"><img src="docs/readme/settings-monokai.png" alt="The Settings page: Appearance, Saving, Quality and the drag-wheel" width="400"><br><b>Settings</b><br>One page of cards: theme, where new files go, quality, the drag-wheel and helper apps. Every change is saved straight away.</td>
   </tr>
 </table>
@@ -55,20 +55,22 @@ installed, Kiln converts:
 - photos and pictures: PNG, JPG, WEBP, BMP, GIF, TIFF, ICO, TGA, QOI, PPM, SVG, HEIC, AVIF and JPEG XL, and camera RAW (on older Windows builds, RAW needs Microsoft's Raw Image Extension);
 - sound: WAV, MP3, FLAC, OGG, OPUS, M4A, AAC, AIFF, WMA, AC3 and WV;
 - video: MP4, MOV, M4V, MKV, WEBM, AVI, WMV, FLV, MPG, TS, 3GP and OGV; animated GIF and APNG to video, and video to animated GIF, WEBP and APNG; and subtitles;
-- PDF to text, and PDF pages to pictures;
+- documents: MD, HTML, DOCX, ODT, EPUB, RTF and TXT into each other, MOBI into those, and PDF from MD, HTML, EPUB, TXT, MOBI, DOCX, ODT and RTF;
+- spreadsheets: XLSX, ODS and CSV into each other and HTML, and PDF from XLSX, ODS, XLS and CSV; XLS into XLSX, ODS, CSV and HTML (these keep the values and leave out formulas, charts and styles);
+- PDF to text, DOCX, ODT and RTF, and PDF pages to pictures;
 
 and Make smaller, Resize, Remove location data and the other tools work.
 
-Documents, office files and e-books need a free helper app, listed below. A
-file that needs one says which, with a button such as **Get Pandoc** that opens
-the app's download page.
+Documents and spreadsheets convert with Kiln's own engine. The other formats
+need a free helper app, listed below. A file that needs one says which, with a
+button such as **Get Pandoc** that opens the app's download page.
 
 | Helper app | Needed for |
 |---|---|
 | FFmpeg (comes with Kiln) | video other than MP4, MOV, M4V and MKV, GIFs, subtitles, JPEG XL, writing AVIF, the video and audio tools other than Make smaller, and pictures Windows can't read. Also the fallback for MP4, M4V, MOV and MKV video Windows can't read (ProRes, for example) and on a PC without Media Foundation |
-| [Pandoc](https://pandoc.org/installing.html) | documents |
-| [LibreOffice](https://www.libreoffice.org/download/) | office files, spreadsheets and slides, and documents to PDF |
-| [Calibre](https://calibre-ebook.com/download) | MOBI and AZW3 e-books |
+| [Pandoc](https://pandoc.org/installing.html) | the markup formats RST, TEX, ORG, ADOC, TYP, WIKI, TEXTILE, DBK, FB2 and IPYNB, and PPTX from documents |
+| [LibreOffice](https://www.libreoffice.org/download/) | DOC, PAGES, WPD, VSDX, PUB, NUMBERS, KEY and slides, writing XLS, and DOC from documents. Where installed it also leads for DOCX, ODT, RTF and spreadsheet PDFs after Microsoft Office, and for XLSX and ODS into each other, which keeps formulas, charts and styles |
+| [Calibre](https://calibre-ebook.com/download) | writing MOBI and AZW3, and reading AZW3 |
 
 <details>
 <summary><b>FFmpeg, helper apps and Windows' codecs</b></summary>
@@ -130,31 +132,24 @@ The empty window has **Add files** and, until you dismiss it, a short
 
 Help (<kbd>F1</kbd>) has **Show first-run help** to bring the card back.
 
-### The wheel
+### Picking a format
 
-A plain drop of files of one kind opens the format wheel where they landed.
-Files of several kinds that share no format are listed, and an InfoBar says
-why: pick one file or one kind at a time. <kbd>Esc</kbd> closes the wheel and
-the files stay listed.
+Files dropped on the window, added with **Add files**, pasted or opened with
+Kiln are listed and selected, and nothing opens over them. Files of several
+kinds are listed too, and an InfoBar says why: pick one file or one kind at a
+time.
 
-- **Formats.** One ring of the formats the files can become, most wanted first: for photos JPG, PNG, WEBP, PDF, AVIF, GIF and TIFF; for video MP4, MP3, GIF, MOV, WEBM, MKV and M4A; for sound MP3, M4A, WAV, FLAC, OGG and AAC; for documents PDF, DOCX, TXT, HTML, ODT, RTF and EPUB; for a PDF DOCX, PNG, JPG and TXT. The file's own format is left out.
-- **More** opens a list beside the ring: every other format under its kind's heading, then the tools, then a last row such as `Options for JPG…`, for the format last lit, or else the suggested one.
-- **The hub** shows the file's picture, what the pick makes (`JPG → PNG`) and its estimate.
-- **Keys.** With files selected, <kbd>Enter</kbd> converts to the format the side pane outlines, or opens the list of formats when the pane is folded or has none, and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> opens the tools. In the wheel the arrows move round it, <kbd>Enter</kbd> picks and <kbd>Esc</kbd> closes.
-- **Several files** of one kind are offered every format any of them can become. A file already in the format picked is left alone and its row says `Already JPG`.
-- **Other ways to pick.** The side pane's **Convert to** list, the list the footer's **Convert** opens and a row's **Convert to…** in its right-click menu offer the same formats. With the side pane showing, **Convert** converts to the format the pane outlines.
-
-<div align="center">
-
-<img src="docs/readme/format-choice-lit-monokai.png" alt="The format wheel with Make smaller lit, and the hub reading Make smaller, Keeps JPG" width="820">
-
-<sub>The slice under the pointer or the arrows fills, and the hub says what it makes.</sub>
-
-</div>
+- **The side pane** lists everything the selected files can become, in one list that fills the pane and scrolls: Kiln's suggestion first and outlined, the common formats for the kind, the rest under **Other formats**, then **Tools**. Each format has an estimate where Kiln has one for all of them. One click on a row converts. The file's own format is left out.
+- **Options** on a format's row opens its options dialog first. Formats with nothing to set have no button.
+- **In a narrow window** the side pane folds away, and **Convert…** in the footer (`Convert 5 files…` for several) opens the same list over the window, with a last row such as `Options for JPG…`.
+- **Keys.** With files selected, <kbd>Enter</kbd> goes to the side pane's list (or opens the list when the pane is folded) and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> goes to its tools; a row's **Convert to…** and **Tools…** in its right-click menu do the same. In the list, <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> move, <kbd>Right</kbd> goes to a format's **Options** and <kbd>Left</kbd> back, <kbd>Enter</kbd> picks, and <kbd>Esc</kbd> goes back to the files.
+- **Formats a file can't become** aren't listed. A format that waits on a helper app that isn't installed is greyed, says which (`Needs LibreOffice`) and takes no click; **Get LibreOffice** under the list opens its download page.
+- **Several files** of one kind, such as a JPG, a PNG and a HEIC, are offered what every one of them can become. A file already in a format is left alone, and that format's row says so (`1 file is already PNG`). With nothing in common, the pane says so and offers to select the files of one format at a time.
+- **Several kinds**, such as photos and a video, are converted one kind at a time: the pane offers **Select the 2 photos**, **Select the video**.
 
 ### Make smaller
 
-**Make smaller** is on the wheel, in the side pane and in the right-click menu
+**Make smaller** is in the side pane, the list of tools and the right-click menu
 for MP4, MOV, M4V, MKV, JPG, PNG, WEBP and PDF. It opens a dialog:
 
 - **Max size** as a few sizes for the kind of file (video 10, 25 and 50 MB; photos 500 KB, 1 and 2 MB; PDF 1, 5 and 10 MB) or **Custom**. A size the file is already under is greyed out and says `Already smaller than this`.
@@ -185,7 +180,7 @@ fails, Kiln keeps the result and tries again the next time it starts.
 The drag-wheel is off until you turn it on in **Settings > Drag-wheel**
 (**Pick a format while dragging anywhere in Windows**). While it is on:
 
-- Drag files from File Explorer, the desktop or another app and tap <kbd>Shift</kbd>: the same wheel opens under the pointer. Drop on a format and Kiln converts the files with Settings' quality and saves each result where new files go, without bringing its window forward. Drop on **Make smaller** or **Resize** and Kiln comes forward with its dialog. Tap <kbd>Shift</kbd> again for the tools.
+- Drag files from File Explorer, the desktop or another app and tap <kbd>Shift</kbd>: a wheel of the formats they can become opens under the pointer. Drop on a format and Kiln converts the files with Settings' quality and saves each result where new files go, without bringing its window forward. Drop on **Make smaller** or **Resize** and Kiln comes forward with its dialog. Tap <kbd>Shift</kbd> again for the tools.
 - Kiln starts with Windows, in the notification area with no window, so the drag-wheel works from the start of the session. Task Manager lists it under Startup apps. Turning the drag-wheel off removes that entry.
 - Closing the window leaves Kiln in the notification area. Its icon's menu has **Open Kiln**, **Drag-wheel** and **Quit Kiln**.
 - One notification for each drop says what was saved, with **Show in folder**.
@@ -196,11 +191,12 @@ once, and Kiln says so at the top of its window.
 ### Options and quality
 
 Picking a format converts at once with the quality in **Settings > Quality**.
-To change it for one conversion, press <kbd>Tab</kbd> on the format in the
-wheel, or choose the options row at the end of More's list or **Options** on a finished drag-wheel row. The
+To change it for one conversion, choose **Options** on the format's row in
+the side pane (the options row at the end of the list in a narrow window), or
+**Options** on a finished drag-wheel row. The
 options dialog shows the format and the file, what the conversion leaves out,
 **Quality** (**Small**, **High** and **Best**, and for a video whose picture
-can be copied **Original (no re-encode)**), the size it would come to, and
+can be copied **Original (copies the video as it is)**), the size it would come to, and
 **More options** with the settings that fit the file: a **Quality** drop-down
 with every step between the marks, the largest picture size, the sound,
 **Max size** and the like. A pair with nothing
@@ -276,7 +272,7 @@ alone: the app starts with the defaults and says why.
 
 ## Formats
 
-Kiln knows 85 formats and converts between 1,245 pairs. When no single helper
+Kiln knows 85 formats and converts between 1,246 pairs. When no single helper
 app does a pair, Kiln chains two steps through a shared format, such as JPEG XL to
 JPG through PNG, or MOBI to PDF through DOCX. The steps run in one temporary
 folder, and only the finished file is kept, where new files go (see
@@ -298,15 +294,27 @@ folder, and only the finished file is kept, where new files go (see
 | | MP4, M4V, MOV, MKV, WEBM | their sound, as any audio format | built in, as audio |
 | | AVI, WMV, FLV, MPG, TS, 3GP, OGV | their sound, as any audio format | FFmpeg (comes with Kiln) |
 | Subtitles | SRT, VTT, ASS | any other of those. MKV and MP4 give up their first subtitle track | FFmpeg (comes with Kiln) |
-| Document | MD, HTML, DOCX, ODT, EPUB, RST, TEX, ORG, ADOC, TYP, WIKI, TEXTILE, DBK, FB2, IPYNB | any other of those, plus RTF, TXT and PPTX | Pandoc |
-| | the same | PDF and DOC | Pandoc, then LibreOffice |
-| E-book | EPUB, MOBI, AZW3 | any other of those. MOBI and AZW3 also become documents and PDF | Calibre |
+| Document | MD, HTML, DOCX, ODT, EPUB, RTF, TXT, and MOBI | MD, HTML, DOCX, ODT, EPUB, RTF and TXT | built in |
+| | MD, HTML, EPUB, TXT, MOBI | PDF | built in |
+| | DOCX, ODT, RTF | PDF | Microsoft Office, then LibreOffice, where installed; otherwise built in |
+| | RST, TEX, ORG, ADOC, TYP, WIKI, TEXTILE, DBK, FB2, IPYNB | each other, MD, HTML, DOCX, ODT, EPUB, RTF, TXT and PPTX | Pandoc |
+| | MD, HTML, DOCX, ODT, EPUB, and TXT | RST, TEX, ORG, ADOC, TYP, WIKI, TEXTILE, DBK, FB2, IPYNB and PPTX | Pandoc |
+| | RST, TEX, ORG, ADOC, TYP, WIKI, TEXTILE, DBK, FB2, IPYNB | PDF | Pandoc, then the DOCX to PDF step above |
+| | the Pandoc formats, MD, HTML, EPUB | DOC | Pandoc where needed, then LibreOffice |
+| E-book | MOBI | EPUB, and the documents above | built in |
+| | EPUB, MOBI, AZW3 | MOBI and AZW3. AZW3 also becomes EPUB, documents and PDF | Calibre |
 | PDF | PDF | TXT, and PNG, JPG, WEBP, BMP or TIFF with one image per page | built in (Windows draws the pages) |
-| | | DOCX, ODT, DOC, RTF, the Pandoc formats, MOBI and AZW3, from its text | built in, then the document helper apps |
+| | | DOCX, ODT and RTF, laid out like the PDF | built in |
+| | | DOC, MD, HTML, EPUB, the Pandoc formats other than TEX, PPTX, MOBI and AZW3, from its text | built in, then Kiln's engine, with Pandoc, LibreOffice and Calibre for the types above that need them |
 | Office document | DOC, RTF, TXT, and read only PAGES and WPD | DOC, DOCX, ODT, RTF and PDF; through DOCX, MD, HTML, EPUB and TXT (a TXT becomes every Pandoc format but TEX); through EPUB, MOBI and AZW3 | LibreOffice |
 | | DOCX, ODT | DOC, PDF, and PNG or JPG with one image per page | LibreOffice |
 | | read only VSDX and PUB | PDF, and PNG or JPG with one image per page | LibreOffice |
-| Spreadsheet | XLSX, XLS, ODS, CSV, and read only NUMBERS | XLSX, XLS, ODS, CSV, PDF and HTML | LibreOffice |
+| Spreadsheet | XLSX, ODS, CSV | each other (CSV from a workbook writes one file per sheet), HTML and PDF | built in |
+| | XLSX, ODS | each other | LibreOffice where installed, which keeps formulas, charts and styles; otherwise built in, with the values only |
+| | XLS | XLSX, ODS, CSV and HTML | LibreOffice where installed; otherwise built in, with the values only |
+| | XLSX, ODS, XLS, CSV | PDF | Microsoft Office, then LibreOffice, where installed; otherwise built in |
+| | XLSX, ODS, CSV | XLS | LibreOffice |
+| | read only NUMBERS | XLSX, XLS, ODS, CSV, HTML and PDF | LibreOffice |
 | Presentation | PPTX, PPT, ODP, and read only KEY | PPTX, PPT, ODP, PDF, and PNG or JPG with one image per slide | LibreOffice |
 
 Kiln reads WAV (RF64 files past 4 GB too), AIFF, FLAC, MP3, OGG, OPUS (in WEBM
@@ -356,7 +364,7 @@ files, a note is shown only when it holds for every one.
 
 - **Sound tracks.** A video with several sound tracks keeps the first one when it becomes another video or a sound file: `Keeps the first of 2 sound tracks.` FFmpeg takes the first picture and the first sound track. Where Kiln's own engine reads the file, it takes the first track it can read, which is a later one when the first is AC-3, E-AC-3, DTS or TrueHD. Kiln leaves the note out there.
 - **Subtitles.** A video becoming another video doesn't keep its subtitle tracks: `Subtitles aren't kept.`
-- **Text only.** A PDF becomes a document, an e-book or slides from its text alone: `Keeps the text only: no pictures, tables or layout.` The target then reads `DOCX (text only)` in the options dialog and to Narrator, when every selected file is such a PDF.
+- **Text and structure.** A PDF becomes a document other than DOCX, ODT or RTF, an e-book or slides from its text and structure: `Keeps the text and its structure: no pictures, tables or page layout.` The target then reads `EPUB (text and structure)` in the options dialog and to Narrator, when every selected file is such a PDF.
 - **Spreadsheets.** A workbook with several sheets converts to CSV as one file for each sheet, named after the workbook and the sheet, such as `book-Sales.csv` and `book-Notes.csv`. A workbook with one sheet makes `book.csv`.
 - **Pictures in a document.** When Pandoc turns a document into DOCX, ODT, EPUB, PPTX, RTF, FB2 or IPYNB (a Markdown or HTML file, say), the pictures in the document's own folder and the folders inside it go in. A picture from a web address, or from outside that folder, becomes its alt text. Targets that only name their pictures, such as Markdown and HTML, keep the picture references as written.
 - **Photos.** A photo's EXIF orientation is applied, so it comes out upright, and its colour profile goes into the JPG, PNG, TIFF or WEBP when it is 4 MB or smaller. A larger profile is left out, and the conversion goes on.
@@ -425,7 +433,7 @@ sample.mov   MP4  Plays on any phone, PC or browser.
 - An animated GIF converted to WebP keeps every frame, its timing and its loop count. Converted to another image format, it keeps only its first frame, as does an APNG converted to any image format. Convert it to video to keep the motion.
 - A PDF that needs a password is refused. The PDF tools refuse one with only an owner password, which they would write out with its restrictions gone; its text still converts. A PDF or an SVG nested far deeper than any real one fails its conversion, and so does a PDF whose pages draw themselves, an SVG whose effects are too heavy and an SVG that takes more than a minute to draw. Each says why in one sentence, and Kiln goes on. An SVG that would draw at more than 50 megapixels is drawn smaller, in the same shape.
 - HEIC, SVG, camera RAW, Pages, Numbers, Keynote, WordPerfect, Visio and Publisher files are read only.
-- PDF to a document keeps the text and its paragraphs, not the layout. A scanned PDF has no text to take out.
+- PDF to a document other than DOCX, ODT or RTF keeps the text and its paragraphs, not the layout. A scanned PDF has no text to take out, so as DOCX, ODT or RTF its pages come out as pictures.
 - MOBI and AZW3 need Calibre, and only files without DRM convert.
 - AAC, M4A, WMA and AC3 need the codecs in Windows. On an N edition without the Media Feature Pack they can't be written, and WMA and AC3 can't be read.
 - Remove silence at the ends, Cut in half and Merge on audio still use FFmpeg, and so do Remove black bars, Remove black at the ends, Cut in half and Merge on video.

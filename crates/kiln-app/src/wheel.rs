@@ -26,9 +26,10 @@ pub const CORNER: f32 = crate::theme::fluent::radius::WHEEL_INNER;
 /// Where a segment's code or glyph is centred: a little past the middle of
 /// the ring, as the mock sets it.
 pub const R_LABEL: f32 = (R_INNER + R_OUTER) / 2.0 + 2.0;
-/// The kind's arc runs this far inside the outer edge, `space::KIND_ARC`
-/// wide.
-pub const KIND_ARC_INSET: f32 = 3.0;
+/// The space between two segments of different kinds (P-2): the kind is
+/// carried by position, each kind's formats a group of their own, not by
+/// colour.
+pub const GROUP_GAP: f32 = space::WHEEL_GROUP_GAP;
 /// How far past the outer edge the pointer still counts as on an item.
 pub const REACH: f32 = 48.0;
 /// Space kept between the wheel and the edge of the list it keeps to.
@@ -184,8 +185,8 @@ pub struct Wheel {
     /// are of several kinds, or of none Kiln knows.
     pub source_kind: Option<Kind>,
     /// Only the list of formats and tools, with no ring: the footer's
-    /// Convert, the pane's More formats and tools and the row menu's
-    /// Convert to… open it beside what asked for it.
+    /// Convert…, the row menu's Convert to… and Tools…, and Ctrl+Enter open
+    /// it beside what asked for it.
     pub list_only: bool,
     /// The formats on the ring and in More that have something to set,
     /// each by its extension, the one to offer first at the head: the
@@ -451,7 +452,9 @@ pub fn no_subtitles(_: &Path) -> bool {
 /// The ring's formats for each kind of file, in order: the mock's rings
 /// (spec 3.7). A file's own format is never offered, so it drops out.
 const RING_IMAGE: &[&str] = &["jpg", "png", "webp", "pdf", "avif", "gif", "tiff"];
-const RING_VIDEO: &[&str] = &["mp4", "mp3", "gif", "mov", "webm", "mkv", "m4a"];
+/// A video's ring: what people make of a video first, the video formats,
+/// then a GIF, and only then sound alone, which drops the picture (1A).
+const RING_VIDEO: &[&str] = &["mp4", "mov", "mkv", "webm", "gif", "mp3", "m4a"];
 const RING_AUDIO: &[&str] = &["mp3", "m4a", "wav", "flac", "ogg", "aac"];
 const RING_DOCUMENT: &[&str] = &["pdf", "docx", "txt", "html", "odt", "rtf", "epub"];
 const RING_PDF: &[&str] = &["docx", "png", "jpg", "txt"];
@@ -1005,23 +1008,6 @@ pub fn source_code(paths: &[PathBuf]) -> String {
     }
 }
 
-/// How many kinds of file `paths` are, by their formats. A file of a type
-/// Kiln doesn't know counts as a kind of its own, one for each such type.
-pub fn kinds_in(kiln: &Kiln, paths: &[PathBuf]) -> usize {
-    let mut seen: Vec<Result<Kind, String>> = vec![];
-    for p in paths {
-        let k = kiln.registry().format_of(p).map(|f| f.kind).ok_or_else(|| {
-            p.extension()
-                .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default()
-        });
-        if !seen.contains(&k) {
-            seen.push(k);
-        }
-    }
-    seen.len()
-}
-
 /// The kind every one of `paths` is, by its format; `None` when they are
 /// of several kinds or one Kiln doesn't know.
 pub fn source_kind(kiln: &Kiln, paths: &[PathBuf]) -> Option<Kind> {
@@ -1030,92 +1016,6 @@ pub fn source_kind(kiln: &Kiln, paths: &[PathBuf]) -> Option<Kind> {
         .map(|p| kiln.registry().format_of(p).map(|f| f.kind));
     let first = kinds.next()??;
     kinds.all(|k| k == Some(first)).then_some(first)
-}
-
-/// Where a wheel reaching `extent` DIPs from its centre goes on `area`
-/// (the window's content layer), and its scale: as near the point as it
-/// fits whole, and smaller only when the area can't hold it at full size.
-/// The room kept on every side is the shadow's (`SHADOW_GAP`), so no edge
-/// of the layer cuts it off.
-pub fn place(x: f32, y: f32, area: Rect, extent: f32) -> ((f32, f32), f32) {
-    let room = (area.w.min(area.h) / 2.0 - SHADOW_GAP).max(1.0);
-    let scale = (room / extent).min(1.0);
-    let r = extent * scale + SHADOW_GAP;
-    let across = |at: f32, from: f32, len: f32| {
-        if len >= 2.0 * r {
-            at.clamp(from + r, from + len - r)
-        } else {
-            from + len / 2.0
-        }
-    };
-    (
-        (across(x, area.x, area.w), across(y, area.y, area.h)),
-        scale,
-    )
-}
-
-/// Where a wheel goes that pours over the list beside the inspector, and
-/// its scale: as [`place`] puts it on `area`, then moved
-/// across so all it reaches stays between `across`, the list's left and
-/// right edges, and made smaller when the list is narrower than it. So it
-/// never covers the inspector, even once More's ring pours open.
-pub fn place_within(
-    x: f32,
-    y: f32,
-    area: Rect,
-    extent: f32,
-    across: (f32, f32),
-) -> ((f32, f32), f32) {
-    let ((cx, cy), scale) = place(x, y, area, extent);
-    let (left, right) = across;
-    let room = ((right - left) / 2.0 - EDGE_GAP).max(1.0);
-    // Never larger than the window allowed: a smaller wheel still fits
-    // where `place` put it up and down.
-    let scale = scale.min(room / extent);
-    let r = extent * scale + EDGE_GAP;
-    let cx = if right - left >= 2.0 * r {
-        cx.clamp(left + r, right - r)
-    } else {
-        (left + right) / 2.0
-    };
-    ((cx, cy), scale)
-}
-
-/// How a wheel was asked for, which alone decides whether it keeps to the
-/// list. Set by whoever opens the wheel, never worked out from where the
-/// pointer is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pour {
-    /// From a key or beside a row: the Enter key, a row's link, the
-    /// right-click menu, the footer's Convert. It keeps to the list, so it
-    /// never covers the inspector.
-    OverList,
-    /// Under the pointer of a modifier-drag. It opens at the pointer, as
-    /// far as the window allows, so a release there picks nothing.
-    AtPointer,
-}
-
-/// Where a wheel reaching `extent` DIPs from its centre goes, poured as
-/// `pour` says, and its scale. `list` is the list's left and right edges
-/// while the inspector shows beside it, `None` when there is no inspector
-/// to keep clear of.
-pub fn place_pour(
-    pour: Pour,
-    x: f32,
-    y: f32,
-    area: Rect,
-    extent: f32,
-    list: Option<(f32, f32)>,
-) -> ((f32, f32), f32) {
-    match (pour, list) {
-        (Pour::OverList, Some(across)) => place_within(x, y, area, extent, across),
-        _ => place(x, y, area, extent),
-    }
-}
-
-/// Keep a plain wheel on `area`.
-pub fn clamp_center(x: f32, y: f32, area: Rect) -> (f32, f32) {
-    place(x, y, area, R_OUTER).0
 }
 
 /// Start and end angle of item `i` of `n`, in radians, clockwise from the
@@ -1157,6 +1057,10 @@ pub struct SegmentShape {
     pub d: f32,
     pub rc: f32,
     pub full: bool,
+    /// How much further in its `a0` and `a1` sides stand where the
+    /// neighbour there is of another kind: `GROUP_GAP` apart, not `GAP`.
+    pub e0: f32,
+    pub e1: f32,
 }
 
 impl SegmentShape {
@@ -1164,6 +1068,27 @@ impl SegmentShape {
     pub fn of(i: usize, n: usize) -> Self {
         let (a0, a1) = segment(i, n.max(1));
         Self::new(a0, a1, R_INNER, R_OUTER, n <= 1)
+    }
+
+    /// The same, standing `GROUP_GAP` from a neighbour of another kind on
+    /// its `a0` side (`before`) or its `a1` side (`after`). The extra
+    /// shrinks as the gap does on a crowded ring.
+    pub fn grouped(self, before: bool, after: bool) -> Self {
+        if self.full {
+            return self;
+        }
+        let k = if GAP > 0.0 { self.d / (GAP / 2.0) } else { 1.0 };
+        let extra = (GROUP_GAP - GAP) / 2.0 * k;
+        Self {
+            e0: if before { extra } else { 0.0 },
+            e1: if after { extra } else { 0.0 },
+            ..self
+        }
+    }
+
+    /// How far in side `a0` (`toward` +1) or `a1` (-1) stands.
+    fn side(&self, toward: f32) -> f32 {
+        self.d + if toward > 0.0 { self.e0 } else { self.e1 }
     }
 
     /// The segment for a slot of a ring: `GAP` from its neighbours with
@@ -1190,19 +1115,21 @@ impl SegmentShape {
             d: d * k,
             rc: rc * k,
             full,
+            e0: 0.0,
+            e1: 0.0,
         }
     }
 
     /// The angle where the corner of radius `rc` touches the arc at `r`
-    /// on the `a0` side; the `a1` side's is as far in from `a1`.
-    pub fn inset(&self, r: f32) -> f32 {
-        ((self.d + self.rc) / r).clamp(-1.0, 1.0).asin()
+    /// on the `a0` side (`toward` +1) or in from `a1` (-1).
+    pub fn inset(&self, r: f32, toward: f32) -> f32 {
+        ((self.side(toward) + self.rc) / r).clamp(-1.0, 1.0).asin()
     }
 
     /// The centre of the corner on side `a` (`toward` +1 for `a0`, -1 for
     /// `a1`) whose circle touches the arc at `r`.
     pub fn corner(&self, a: f32, toward: f32, r: f32) -> (f32, f32) {
-        let dc = self.d + self.rc;
+        let dc = self.side(toward) + self.rc;
         let along = (r * r - dc * dc).max(0.0).sqrt();
         let (s, c) = a.sin_cos();
         (along * c - toward * dc * s, along * s + toward * dc * c)
@@ -1231,17 +1158,7 @@ impl SegmentShape {
         }
         // Its distance from each side's line through the centre.
         let from = |side: f32| (side.cos() * y - side.sin() * x).abs();
-        from(self.a0) >= self.d && from(self.a1) >= self.d
-    }
-
-    /// The kind's arc: just inside the outer edge, clear of the corners.
-    pub fn kind_arc(&self) -> (f32, f32, f32) {
-        let r = self.r1 - KIND_ARC_INSET;
-        if self.full {
-            return (0.0, TAU, r);
-        }
-        let trim = ((self.d + self.rc + 1.0) / r).min((self.a1 - self.a0) / 3.0);
-        (self.a0 + trim, self.a1 - trim, r)
+        from(self.a0) >= self.side(1.0) && from(self.a1) >= self.side(-1.0)
     }
 }
 
@@ -1537,13 +1454,6 @@ pub fn marks(w: &Wheel, s: &Suggested) -> Vec<Spot> {
     }
 }
 
-/// Where the keyboard starts on a wheel: on the suggestion, or More when
-/// the suggestion is in it, or else the first segment.
-pub fn start_spot(w: &Wheel, s: Option<&Suggested>) -> Spot {
-    s.and_then(|s| marks(w, s).first().copied())
-        .unwrap_or(Spot::Inner(0))
-}
-
 /// A format as the wheel names it: "WEBP: Small image for the web". A
 /// format Kiln has no description for is just its code. The footer, the
 /// options sheet and the screen reader's names for the segments all use
@@ -1556,14 +1466,18 @@ pub fn target_label(ext: &str) -> String {
     }
 }
 
+/// What follows a format's name when the files become it by way of their
+/// text: "DOCX (text and structure)".
+pub const TEXT_ONLY: &str = "(text and structure)";
+
 /// [`target_label`] for a target the source becomes by way of its text alone
 /// (`text_only`: a PDF made into another kind of document): the format's
-/// code and what the conversion keeps, "DOCX (text only)". Any other
+/// code and what the conversion keeps, "DOCX (text and structure)". Any other
 /// target reads as [`target_label`] has it.
 pub fn target_label_for(ext: &str, text_only: bool) -> String {
     if text_only {
         format!(
-            "{} (text only)",
+            "{} {TEXT_ONLY}",
             ext.trim_start_matches('.').to_ascii_uppercase()
         )
     } else {
@@ -1575,7 +1489,7 @@ pub fn target_label_for(ext: &str, text_only: bool) -> String {
 /// sentence, the code, what the format is and, for one file, its likely
 /// size, "JPG. Photo that opens anywhere, about 85 KB." For a target
 /// `text_only` says the files become by way of their text it is
-/// "DOCX (text only)" (`target_label_for`). A format Kiln has no words for
+/// "DOCX (text and structure)" (`target_label_for`). A format Kiln has no words for
 /// is its code alone. Tools and More have nothing to say, and leave the
 /// footer as it was.
 pub fn lit_footer(
@@ -1728,10 +1642,6 @@ impl WheelMotion {
 mod tests {
     use super::*;
 
-    /// A wheel reaching further than the ring, as the old More ring did:
-    /// `place` takes any reach.
-    const BIG: f32 = 208.0;
-
     fn item(i: usize, kind: Kind) -> Item {
         Item {
             label: format!("F{i}"),
@@ -1804,155 +1714,6 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_stays_on_the_area_with_its_shadow_inside() {
-        // the room kept on every side is the shadow's 24, from the
-        // content layer's edges (here a 720 x 480 layer at the origin).
-        let area = Rect::new(0.0, 0.0, 720.0, 480.0);
-        assert_eq!(SHADOW_GAP, 24.0);
-        assert_eq!(clamp_center(10.0, 10.0, area), (160.0, 160.0));
-        assert_eq!(clamp_center(700.0, 470.0, area), (560.0, 320.0));
-        assert_eq!(clamp_center(300.0, 200.0, area), (300.0, 200.0));
-        // A layer that isn't at the origin keeps its own edges.
-        let layer = Rect::new(16.0, 48.0, 688.0, 416.0);
-        assert_eq!(clamp_center(0.0, 0.0, layer), (176.0, 208.0));
-        assert_eq!(clamp_center(2000.0, 2000.0, layer), (544.0, 304.0));
-        // Too small an area shrinks it to fit with that room all round.
-        let tiny = Rect::new(0.0, 0.0, 200.0, 200.0);
-        assert_eq!(clamp_center(10.0, 10.0, tiny), (100.0, 100.0));
-    }
-
-    #[test]
-    fn a_wheel_poured_from_the_footer_keeps_its_shadow_inside_the_layer() {
-        // from the footer's Convert, at the layer's bottom edge,
-        // the ring and the shadow it drops stay inside the content layer.
-        for (w, h) in [(1100.0, 720.0), (880.0, 600.0), (440.0, 300.0)] {
-            let layer = crate::layout::content_layer(w, h, crate::layout::TITLE_BAR);
-            let ((cx, cy), s) = place(w - 100.0, h - 30.0, layer, R_OUTER);
-            let r = R_OUTER * s;
-            assert!(
-                cy + r + SHADOW_GAP <= layer.bottom() + 0.01,
-                "{w}x{h}: {cy} {s}"
-            );
-            assert!(cy - r - SHADOW_GAP >= layer.y - 0.01, "{w}x{h}: {cy} {s}");
-            assert!(cx - r - SHADOW_GAP >= layer.x - 0.01, "{w}x{h}: {cx} {s}");
-            assert!(
-                cx + r + SHADOW_GAP <= layer.right() + 0.01,
-                "{w}x{h}: {cx} {s}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_wheel_with_more_fits_or_shrinks() {
-        let area = Rect::new(0.0, 0.0, 720.0, 480.0);
-        let ((cx, cy), s) = place(10.0, 10.0, area, BIG);
-        assert_eq!((cx, cy, s), (BIG + SHADOW_GAP, BIG + SHADOW_GAP, 1.0));
-        // The smallest window holds the whole wheel, a little smaller.
-        let small = Rect::new(0.0, 0.0, 480.0, 360.0);
-        let ((cx, cy), s) = place(10.0, 10.0, small, BIG);
-        assert!(s < 1.0);
-        assert!(cy - BIG * s >= SHADOW_GAP - 0.01, "{cy} {s}");
-        assert!(cx - BIG * s >= SHADOW_GAP - 0.01);
-    }
-
-    #[test]
-    fn a_wheel_poured_beside_a_row_stays_over_the_list() {
-        // Poured at a row's right end, where its link is, right by the
-        // inspector: the wheel and the ring More pours keep to the list.
-        let (w, h) = (1300.0, 800.0);
-        let l = crate::layout::layout(w, h, 5);
-        let area = Rect::new(0.0, 0.0, w, h);
-        let (list, inspector) = (l.list, l.inspector.expect("an inspector"));
-        let at = (list.right() - 30.0, list.y + 40.0);
-        for extent in [R_OUTER, BIG] {
-            let ((cx, cy), s) = place_within(at.0, at.1, area, extent, (list.x, list.right()));
-            assert_eq!(s, 1.0, "the list is wide enough for it whole");
-            assert!(cx + extent <= list.right() - EDGE_GAP + 0.01, "{cx}");
-            assert!(cx + extent < inspector.x);
-            assert!(cx - extent >= list.x + EDGE_GAP - 0.01);
-            // Up and down, it goes where it would in the window.
-            assert_eq!(cy, place(at.0, at.1, area, extent).0 .1);
-        }
-        // Anywhere well inside the list, it pours where it was asked.
-        let mid = (list.x + list.w / 2.0, list.y + list.h / 2.0);
-        let (c, _) = place_within(mid.0, mid.1, area, R_OUTER, (list.x, list.right()));
-        assert_eq!(c, mid);
-        // At the fold point the list is narrower than More's ring: the
-        // wheel is made smaller rather than reach over the inspector.
-        let (w, h) = (760.0, 600.0);
-        let l = crate::layout::layout(w, h, 5);
-        let area = Rect::new(0.0, 0.0, w, h);
-        let (list, inspector) = (l.list, l.inspector.expect("an inspector at 760"));
-        assert!(list.w < 2.0 * (BIG + EDGE_GAP), "{list:?}");
-        let ((cx, _), s) = place_within(list.right(), list.y, area, BIG, (list.x, list.right()));
-        assert!(s < 1.0);
-        assert!(cx + BIG * s <= list.right() + 0.01);
-        assert!(cx + BIG * s < inspector.x);
-        assert!(cx - BIG * s >= list.x - 0.01);
-    }
-
-    #[test]
-    fn only_a_wheel_poured_over_the_list_keeps_to_it() {
-        // whether a wheel keeps to the list is the way it was asked
-        // for, not where the pointer is.
-        let (w, h) = (1300.0, 800.0);
-        let l = crate::layout::layout(w, h, 5);
-        let area = Rect::new(0.0, 0.0, w, h);
-        let (list, inspector) = (l.list, l.inspector.expect("an inspector"));
-        let across = Some((list.x, list.right()));
-        let at = |x, y, pour| place_pour(pour, x, y, area, R_OUTER, across);
-
-        // A drag wheel right by the inspector's rule, within the wheel's
-        // reach of it: it opens at the pointer, not moved to the left.
-        let (px, py) = (list.right() - 30.0, list.y + 200.0);
-        assert!(px + R_OUTER + EDGE_GAP > list.right(), "near the rule");
-        let (c, s) = at(px, py, Pour::AtPointer);
-        assert_eq!((c, s), ((px, py), 1.0));
-        assert_eq!((c, s), place(px, py, area, R_OUTER));
-        // The pointer starts in the hole, on no format, so releasing there
-        // converts nothing.
-        let drag = Wheel {
-            center: c,
-            scale: s,
-            ..wheel(5)
-        };
-        assert_eq!(hit(&drag, px, py), None);
-
-        // The same point poured from a key or a row keeps to the list.
-        let (c, s) = at(px, py, Pour::OverList);
-        assert!(c.0 < px, "moved left, off the rule: {c:?}");
-        assert!(c.0 + R_OUTER * s <= list.right() - EDGE_GAP + 0.01);
-        assert!(c.0 + R_OUTER * s < inspector.x);
-        assert_eq!(
-            c,
-            place_within(px, py, area, R_OUTER, (list.x, list.right())).0
-        );
-
-        // Which way it was asked for decides it, not the point: a point
-        // past the list, as the footer's Convert is, keeps to the list too
-        // when poured over it, and stays put when dragged.
-        let (fx, fy) = (inspector.x + 40.0, h - 30.0);
-        assert!(!list.contains(fx, fy));
-        let (c, s) = at(fx, fy, Pour::OverList);
-        assert!(c.0 + R_OUTER * s < inspector.x, "{c:?}");
-        assert_eq!(at(fx, fy, Pour::AtPointer).0 .0, fx);
-
-        // Well inside the list, or with no inspector to keep clear of, the
-        // two agree.
-        let mid = (list.x + list.w / 2.0, list.y + list.h / 2.0);
-        assert_eq!(
-            at(mid.0, mid.1, Pour::OverList),
-            at(mid.0, mid.1, Pour::AtPointer)
-        );
-        for pour in [Pour::OverList, Pour::AtPointer] {
-            assert_eq!(
-                place_pour(pour, px, py, area, R_OUTER, None),
-                place(px, py, area, R_OUTER)
-            );
-        }
-    }
-
-    #[test]
     fn keyboard_steps_wrap() {
         assert_eq!(step(None, 1, 3), Some(0));
         assert_eq!(step(None, -1, 3), Some(2));
@@ -2021,16 +1782,36 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_covers_the_ring_between_its_edges_and_its_kind_arc_sits_inside() {
+    fn a_segment_covers_the_ring_between_its_edges() {
         let s = SegmentShape::of(0, 6);
         let (lx, ly) = label_point(0, 6);
         assert!(s.contains(lx, ly));
         assert!(!s.contains(0.0, -(R_INNER - 1.0)) && !s.contains(0.0, -(R_OUTER + 1.0)));
-        let (a0, a1, r) = s.kind_arc();
-        assert_eq!(r, R_OUTER - KIND_ARC_INSET);
-        assert!(a0 > s.a0 && a1 < s.a1 && a0 < a1);
-        // Clear of the corners: past the side and the corner's radius.
-        assert!((a0 - s.a0) * r >= s.d + s.rc);
+    }
+
+    #[test]
+    fn segments_of_another_kind_stand_a_group_gap_apart() {
+        // P-2: GAP between two of a kind, GROUP_GAP where the kind changes,
+        // the sides parallel: the same gap at the inner and outer edge.
+        assert_eq!((GAP, GROUP_GAP), (2.0, 6.0));
+        let plain = SegmentShape::of(1, 6);
+        let g = plain.grouped(true, false);
+        assert_eq!(g.side(1.0), GROUP_GAP / 2.0);
+        assert_eq!(g.side(-1.0), GAP / 2.0);
+        // A point 2 DIPs in from the a0 side is on the plain segment, not
+        // on the grouped one; one 2 DIPs in from a1 is on both.
+        let point = |a: f32, toward: f32, d: f32, r: f32| {
+            let (s, c) = a.sin_cos();
+            (r * c - toward * d * s, r * s + toward * d * c)
+        };
+        for r in [R_INNER + 8.0, R_OUTER - 8.0] {
+            let (x, y) = point(plain.a0, 1.0, 2.0, r);
+            assert!(plain.contains(x, y) && !g.contains(x, y), "{r}");
+            let (x, y) = point(plain.a1, -1.0, 2.0, r);
+            assert!(plain.contains(x, y) && g.contains(x, y), "{r}");
+        }
+        // A full ring has no sides to move.
+        assert_eq!(SegmentShape::of(0, 1).grouped(true, true).e0, 0.0);
     }
 
     #[test]
@@ -2508,7 +2289,7 @@ mod tests {
             ["Smaller", "JPG", "PNG", "WEBP", "PDF", "AVIF", "GIF", "TIFF"]
         );
         let video = ring_of(&["a.mp4", "b.mkv"]);
-        assert_eq!(&video[..3], ["Smaller", "MP4", "MP3"]);
+        assert_eq!(&video[..3], ["Smaller", "MP4", "MOV"]);
         assert!(video.contains(&"MKV".to_owned()));
         // Make smaller is for all of them: a HEIC among them leaves it out.
         let photos = ring_of(&["a.jpg", "b.heic"]);
@@ -2594,10 +2375,10 @@ mod tests {
                 needs: vec![(PathBuf::from("b.avi"), "ffmpeg".to_owned())],
             }
         );
-        // A Markdown file waits on Pandoc for DOCX.
+        // A Markdown file waits on Pandoc for RST.
         let no_pandoc = Availability::all().without(&["pandoc"]);
         assert_eq!(
-            split(&["a.md"], "docx", &no_pandoc).needs,
+            split(&["a.md"], "rst", &no_pandoc).needs,
             [(PathBuf::from("a.md"), "pandoc".to_owned())]
         );
         // Subtitles a video doesn't hold can't come, whatever is missing.
@@ -2839,10 +2620,11 @@ mod tests {
             &|_| true,
         );
         let labels: Vec<&str> = inner.iter().map(|i| i.label.as_str()).collect();
-        // The mock's ring, less MP4 itself, with Make smaller first.
+        // The ring less MP4 itself, Make smaller first, then the video
+        // formats, a GIF, and sound alone last (1A).
         assert_eq!(
             labels,
-            ["Make smaller", "MP3", "GIF", "MOV", "WEBM", "MKV", "M4A"]
+            ["Make smaller", "MOV", "MKV", "WEBM", "GIF", "MP3", "M4A"]
         );
         let more: Vec<&Item> = flyout.iter().flat_map(|g| &g.items).collect();
         assert!(more.iter().any(|i| i.label == "SRT"));
@@ -2947,11 +2729,11 @@ mod tests {
         );
         assert_eq!(
             ring_of(&["a.mp4"]),
-            ["Smaller", "MP3", "GIF", "MOV", "WEBM", "MKV", "M4A"]
+            ["Smaller", "MOV", "MKV", "WEBM", "GIF", "MP3", "M4A"]
         );
         assert_eq!(
             ring_of(&["a.mkv"]),
-            ["Smaller", "MP4", "MP3", "GIF", "MOV", "WEBM", "M4A"]
+            ["Smaller", "MP4", "MOV", "WEBM", "GIF", "MP3", "M4A"]
         );
         assert_eq!(ring_of(&["a.mp3"]), ["M4A", "WAV", "FLAC", "OGG", "AAC"]);
         assert_eq!(ring_of(&["a.wav"]), ["MP3", "M4A", "FLAC", "OGG", "AAC"]);
@@ -3267,7 +3049,7 @@ mod tests {
         // Off the ring, the most popular first.
         assert_eq!(
             exts,
-            ["mp3", "gif", "mov", "webm", "mkv", "m4a", "wav", "avi"]
+            ["mov", "mkv", "webm", "gif", "mp3", "m4a", "wav", "avi"]
         );
         let mut pdf: Vec<String> = ["txt", "jpg", "png", "docx", "html"]
             .iter()
@@ -3343,33 +3125,6 @@ mod tests {
     }
 
     #[test]
-    fn a_suggestion_not_on_the_wheel_marks_nothing() {
-        let w = real(WheelKind::Convert, "a.png");
-        let s = Suggested::Convert("mp3".into());
-        assert_eq!(marks(&w, &s), []);
-        assert_eq!(start_spot(&w, Some(&s)), Spot::Inner(0));
-        assert_eq!(start_spot(&w, None), Spot::Inner(0));
-        // A tool is marked only where it is: in More's Tools.
-        let borders = Suggested::Tool(Tool::RemoveEdges);
-        let j = w.more_items().position(|i| i.label == "Remove borders");
-        let j = j.expect("Remove borders is in More");
-        assert_eq!(
-            marks(&w, &borders),
-            [Spot::Inner(w.items.len()), Spot::Flyout(j)]
-        );
-    }
-
-    #[test]
-    fn the_keyboard_starts_on_the_suggestion() {
-        let w = real(WheelKind::Convert, "a.png");
-        let s = Suggested::Convert("webp".into());
-        assert_eq!(start_spot(&w, Some(&s)), marks(&w, &s)[0]);
-        let w = real(WheelKind::Convert, "a.mp4");
-        let s = Suggested::Convert("srt".into());
-        assert_eq!(start_spot(&w, Some(&s)), Spot::Inner(w.items.len()));
-    }
-
-    #[test]
     fn a_target_is_named_with_what_it_is() {
         assert_eq!(target_label("webp"), "WEBP: Small image for the web");
         assert_eq!(target_label(".QOI"), "QOI: Fast, lossless image");
@@ -3382,9 +3137,9 @@ mod tests {
     #[test]
     fn a_text_only_target_says_so() {
         // The spec's label: the code, then what the conversion keeps.
-        assert_eq!(target_label_for("docx", true), "DOCX (text only)");
-        assert_eq!(target_label_for(".MD", true), "MD (text only)");
-        assert_eq!(target_label_for("azw3", true), "AZW3 (text only)");
+        assert_eq!(target_label_for("docx", true), "DOCX (text and structure)");
+        assert_eq!(target_label_for(".MD", true), "MD (text and structure)");
+        assert_eq!(target_label_for("azw3", true), "AZW3 (text and structure)");
         // Any other target is named as it was.
         assert_eq!(target_label_for("docx", false), target_label("docx"));
         assert_eq!(
@@ -3439,23 +3194,28 @@ mod tests {
     #[test]
     fn the_footer_says_a_text_only_target_is() {
         // A PDF's wheel, with the rule the registry gives: the targets a
-        // PDF becomes by way of its text read "(text only)", as the
+        // PDF becomes by way of its text read "(text and structure)", as the
         // sheet's target line does, and the others as the footer has them.
         let kiln = Kiln::new();
         let reg = kiln.registry();
         let pdf = reg.format_of(Path::new("a.pdf")).unwrap();
         let text_only = |ext: &str| reg.format(ext).is_some_and(|to| reg.text_only(pdf, to));
         let w = real(WheelKind::Convert, "a.pdf");
-        let docx = w
-            .items
-            .iter()
-            .chain(w.more_items())
-            .find(|i| i.label == "DOCX");
-        let docx = docx.expect("a PDF is offered DOCX");
+        let find = |label: &str| {
+            w.items
+                .iter()
+                .chain(w.more_items())
+                .find(|i| i.label == label)
+                .unwrap_or_else(|| panic!("a PDF is offered {label}"))
+        };
         assert_eq!(
-            lit_footer(Some(docx), &text_only, &no_estimate).as_deref(),
-            Some("DOCX (text only)")
+            lit_footer(Some(find("EPUB")), &text_only, &no_estimate).as_deref(),
+            Some("EPUB (text and structure)")
         );
+        // Word keeps a PDF's looks: its footer is the plain one.
+        assert!(!lit_footer(Some(find("DOCX")), &text_only, &no_estimate)
+            .unwrap()
+            .contains("(text and structure)"));
         let mut said_text_only = 0;
         // Every format; More's tools have no format to name.
         for item in w.items.iter().chain(w.more_items()).filter(|i| i.is_code) {
@@ -3465,7 +3225,7 @@ mod tests {
             };
             if text_only(ext) {
                 said_text_only += 1;
-                assert_eq!(said, format!("{} (text only)", item.label));
+                assert_eq!(said, format!("{} (text and structure)", item.label));
             } else {
                 assert!(said.starts_with(&format!("{}. ", item.label)), "{said}");
             }

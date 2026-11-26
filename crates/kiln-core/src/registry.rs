@@ -47,14 +47,46 @@ impl Format {
 }
 
 /// One engine run inside a conversion: `from` to `to` with `backend`, or
-/// with `fallback` when that backend's engine isn't there or can't take
-/// the file now.
+/// with each of `fallback` in turn when that backend's engine isn't there
+/// or can't take the file now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub from: String,
     pub to: String,
     pub backend: String,
-    pub fallback: Option<String>,
+    /// The backends tried after `backend`, in order. Empty when there are
+    /// none.
+    pub fallback: Vec<String>,
+}
+
+impl Step {
+    /// The backend that does the step when nothing before it can: `backend`
+    /// itself, or the last of its fallbacks.
+    pub fn last_resort(&self) -> &str {
+        self.fallback.last().unwrap_or(&self.backend)
+    }
+
+    /// `backend`, then each fallback, in the order they are tried.
+    pub fn backends(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.backend.as_str()).chain(self.fallback.iter().map(String::as_str))
+    }
+}
+
+/// A route's `fallback` as formats.toml writes it: one backend, or a list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawFallback {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl RawFallback {
+    fn into_list(self) -> Vec<String> {
+        match self {
+            RawFallback::One(one) => vec![one],
+            RawFallback::Many(many) => many,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,10 +130,14 @@ struct RawFormat {
 #[serde(deny_unknown_fields)]
 struct RawRoute {
     backend: String,
-    /// The backend that does the pairs when `backend` can't.
-    fallback: Option<String>,
+    /// The backends that do the pairs when `backend` can't, in order: one
+    /// name, or a list.
+    fallback: Option<RawFallback>,
     from: Vec<String>,
     to: Vec<String>,
+    /// `"text-only"` when the route keeps a PDF's text and structure but not
+    /// its pictures, tables and layout, as a chain's note says.
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -184,10 +220,31 @@ impl Registry {
         }
 
         let mut routes = BTreeMap::new();
+        let mut text_only = HashSet::new();
         for route in raw.routes {
-            if route.fallback.as_ref() == Some(&route.backend) {
+            if let Some(note) = route.note.as_deref().filter(|n| *n != TEXT_ONLY) {
+                return Err(bad(format!(
+                    "A route has the note \"{note}\", which Kiln doesn't know."
+                )));
+            }
+            let fallback = route
+                .fallback
+                .map(RawFallback::into_list)
+                .unwrap_or_default();
+            if fallback.contains(&route.backend) {
                 return Err(bad(format!(
                     "The {} route falls back to itself.",
+                    route.backend
+                )));
+            }
+            if let Some(twice) = fallback
+                .iter()
+                .enumerate()
+                .find(|(i, f)| fallback[..*i].contains(f))
+                .map(|(_, f)| f)
+            {
+                return Err(bad(format!(
+                    "The {} route names {twice} twice as a fallback.",
                     route.backend
                 )));
             }
@@ -205,11 +262,14 @@ impl Registry {
                         continue;
                     }
                     let key = (from.clone(), to.clone());
+                    if route.note.is_some() {
+                        text_only.insert(key.clone());
+                    }
                     let step = Step {
                         from: from.clone(),
                         to: to.clone(),
                         backend: route.backend.clone(),
-                        fallback: route.fallback.clone(),
+                        fallback: fallback.clone(),
                     };
                     if let Some(prev) = routes.insert(key, vec![step]) {
                         return Err(bad(format!(
@@ -225,7 +285,6 @@ impl Registry {
         }
 
         // Chains are read in order, so a chain may build on an earlier one.
-        let mut text_only = HashSet::new();
         for chain in raw.chains {
             if let Some(note) = chain.note.as_deref().filter(|n| *n != TEXT_ONLY) {
                 return Err(bad(format!(
@@ -385,7 +444,7 @@ impl Registry {
             .routes
             .values()
             .flatten()
-            .flat_map(|s| std::iter::once(s.backend.as_str()).chain(s.fallback.as_deref()))
+            .flat_map(Step::backends)
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -424,6 +483,7 @@ mod tests {
             "audio",
             "audio-mf",
             "calibre",
+            "doc",
             "ffmpeg",
             "image",
             "libreoffice",
@@ -483,17 +543,17 @@ mod tests {
     fn office_pairs_leave_pandoc_its_own() {
         let r = Registry::builtin();
         let pair = |a: &str, b: &str| r.backend(r.format(a).unwrap(), r.format(b).unwrap());
-        assert_eq!(pair("docx", "odt"), Some("pandoc"));
+        assert_eq!(pair("docx", "odt"), Some("doc"));
+        assert_eq!(pair("md", "rst"), Some("pandoc"));
         // PDF goes through Microsoft Office first (its own test below).
         assert_eq!(pair("docx", "pdf"), Some("office"));
         assert_eq!(pair("doc", "docx"), Some("libreoffice"));
-        assert_eq!(pair("xlsx", "csv"), Some("libreoffice"));
+        assert_eq!(pair("xlsx", "csv"), Some("doc"));
+        assert_eq!(pair("xlsx", "xls"), Some("libreoffice"));
         assert_eq!(pair("pptx", "odp"), Some("libreoffice"));
         // Every type LibreOffice writes says how, in chains too.
         for (_, _, steps) in r.pairs() {
-            let lo = |s: &&Step| {
-                s.backend == "libreoffice" || s.fallback.as_deref() == Some("libreoffice")
-            };
+            let lo = |s: &&Step| s.backends().any(|b| b == "libreoffice");
             for step in steps.iter().filter(lo) {
                 let to = r.format(&step.to).unwrap();
                 assert!(
@@ -525,7 +585,7 @@ mod tests {
         let steps = r.route(a, b).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].backend, "x");
-        assert_eq!(steps[0].fallback.as_deref(), Some("y"));
+        assert_eq!(steps[0].fallback, ["y"]);
         assert_eq!(r.backend(a, b), Some("x"));
         // A Kiln must have both.
         assert!(r.backends().eq(["x", "y"]));
@@ -546,8 +606,8 @@ mod tests {
         let steps = r
             .route(r.format("a").unwrap(), r.format("d").unwrap())
             .unwrap();
-        assert_eq!(steps[0].fallback, None);
-        assert_eq!(steps[2].fallback.as_deref(), Some("w"));
+        assert!(steps[0].fallback.is_empty());
+        assert_eq!(steps[2].fallback, ["w"]);
     }
 
     #[test]
@@ -567,31 +627,78 @@ mod tests {
     }
 
     #[test]
-    fn office_files_go_to_pdf_through_office_then_libreoffice() {
+    fn layout_goes_to_pdf_through_office_then_libreoffice_then_kiln() {
         let r = Registry::builtin();
         let get = |e: &str| r.format(e).unwrap();
         let pdf = get("pdf");
-        for from in [
-            "doc", "docx", "odt", "rtf", "txt", "xlsx", "xls", "ods", "csv", "pptx", "ppt", "odp",
-        ] {
+        for from in ["docx", "odt", "rtf", "xlsx", "ods", "xls", "csv"] {
             let steps = r.route(get(from), pdf).unwrap();
             assert_eq!(steps.len(), 1, "{from}");
             assert_eq!(steps[0].backend, "office", "{from}");
-            assert_eq!(steps[0].fallback.as_deref(), Some("libreoffice"), "{from}");
+            assert_eq!(steps[0].fallback, ["libreoffice", "doc"], "{from}");
+        }
+        // Old Word, slides: Office then LibreOffice, as before.
+        for from in ["doc", "pptx", "ppt", "odp"] {
+            let steps = r.route(get(from), pdf).unwrap();
+            assert_eq!(steps[0].backend, "office", "{from}");
+            assert_eq!(steps[0].fallback, ["libreoffice"], "{from}");
+        }
+        // Text and e-books are Kiln's own.
+        for from in ["md", "html", "epub", "txt", "mobi"] {
+            let steps = r.route(get(from), pdf).unwrap();
+            assert_eq!(steps.len(), 1, "{from}");
+            assert_eq!(steps[0].backend, "doc", "{from}");
+            assert!(steps[0].fallback.is_empty(), "{from}");
         }
         // Types Office doesn't open stay LibreOffice's alone.
         for from in ["pages", "wpd", "numbers", "key", "vsdx", "pub"] {
             let steps = r.route(get(from), pdf).unwrap();
             assert_eq!(steps[0].backend, "libreoffice", "{from}");
-            assert_eq!(steps[0].fallback, None, "{from}");
+            assert!(steps[0].fallback.is_empty(), "{from}");
         }
-        // The other office pairs are LibreOffice's, as before.
+        // The pairs only LibreOffice does stay its own.
         assert_eq!(r.backend(get("doc"), get("docx")), Some("libreoffice"));
-        assert_eq!(r.backend(get("xlsx"), get("csv")), Some("libreoffice"));
-        // A Markdown file's PDF is laid out by Word too, when it's there.
-        let md = r.route(get("md"), pdf).unwrap();
-        assert_eq!(md.last().unwrap().backend, "office");
-        assert_eq!(md.last().unwrap().fallback.as_deref(), Some("libreoffice"));
+        assert_eq!(r.backend(get("xlsx"), get("xls")), Some("libreoffice"));
+        // A Pandoc-only type's PDF is laid out by Word too, when it's there.
+        let rst = r.route(get("rst"), pdf).unwrap();
+        assert_eq!(rst.last().unwrap().backend, "office");
+        assert_eq!(rst.last().unwrap().fallback, ["libreoffice", "doc"]);
+    }
+
+    #[test]
+    fn fallback_list_parses_string_and_list() {
+        let toml = |fallback: &str| {
+            Registry::from_toml(&format!(
+                "[formats.a]
+kind = \"document\"
+[formats.b]
+kind = \"document\"
+                 [[route]]
+backend = \"x\"
+{fallback}
+from = [\"a\"]
+to = [\"b\"]
+"
+            ))
+        };
+        let steps = |r: &Registry| {
+            r.route(r.format("a").unwrap(), r.format("b").unwrap())
+                .unwrap()
+                .to_vec()
+        };
+        let one = toml("fallback = \"y\"").unwrap();
+        assert_eq!(steps(&one)[0].fallback, ["y"]);
+        let many = toml("fallback = [\"y\", \"z\"]").unwrap();
+        assert_eq!(steps(&many)[0].fallback, ["y", "z"]);
+        assert_eq!(steps(&many)[0].last_resort(), "z");
+        assert!(many.backends().eq(["x", "y", "z"]));
+        let none = toml("").unwrap();
+        assert!(steps(&none)[0].fallback.is_empty());
+        assert_eq!(steps(&none)[0].last_resort(), "x");
+        let own = toml("fallback = [\"y\", \"x\"]").err().unwrap();
+        assert!(own.to_string().contains("falls back to itself"));
+        let twice = toml("fallback = [\"y\", \"y\"]").err().unwrap();
+        assert!(twice.to_string().contains("twice"));
     }
 
     #[test]

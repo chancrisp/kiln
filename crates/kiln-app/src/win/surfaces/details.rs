@@ -1,7 +1,7 @@
 //! The details dialog: what happened to a failed job in plain words, then
 //! what its engine said, with Copy and Close, as a ContentDialog over
-//! smoke (mock screen 8). Close is its accent, and the
-//! keyboard starts there.
+//! smoke (mock screen 8). Neither button is an accent, since the dialog
+//! has nothing to act on (P-1); the keyboard starts on Close.
 
 use super::*;
 
@@ -15,7 +15,7 @@ pub(in crate::win) struct Details {
     text: String,
     /// How far the text is scrolled, in DIPs from its top.
     scroll: f32,
-    /// The button with keyboard focus. It starts on Close, the accent.
+    /// The button with keyboard focus. It starts on Close.
     focus: DialogButton,
     /// The button the pointer is over, and the one it went down on; that
     /// one acts on release.
@@ -296,9 +296,9 @@ mod tests {
     }
 
     #[test]
-    fn it_opens_on_close_the_accent_with_nothing_lit() {
-        // A ContentDialog's focus starts on its accent button: Close (it
-        // started on Copy before phase 3).
+    fn it_opens_on_close_with_nothing_lit() {
+        // Focus starts on Close, the way out, though it is no accent: the
+        // dialog has nothing to act on (P-1).
         let d = dialog(3);
         assert_eq!(d.focus, DialogButton::Close);
         assert_eq!(d.buttons(), (None, None));

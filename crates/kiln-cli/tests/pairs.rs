@@ -11,6 +11,7 @@ mod support;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
+use std::time::Instant;
 
 use assert_cmd::Command;
 use kiln_core::Registry;
@@ -38,8 +39,39 @@ fn every_supported_pair_converts() {
         .into_iter()
         .filter(|(from, _)| !EXTERNAL.contains(&from.as_str()) || external_sample(from).is_some())
         .collect();
+    run_pairs(pairs, &[]);
+}
 
-    let queue = Mutex::new(pairs.clone());
+/// Every pair whose steps can all be done by Kiln's own document engine,
+/// converted with the helper apps hidden: none of them needs Pandoc,
+/// LibreOffice, Calibre or Office installed.
+#[test]
+fn every_kiln_pair_converts_without_helpers() {
+    // KILN_TEST_NO_HELPERS is read only by a debug or test-hooks build. In a
+    // release build it would be ignored and the helpers would do the work.
+    if !cfg!(debug_assertions) {
+        eprintln!("Skipped: KILN_TEST_NO_HELPERS has no effect in a release build.");
+        return;
+    }
+    let pairs: Vec<(String, String)> = Registry::builtin()
+        .pairs()
+        .filter(|(_, _, steps)| {
+            !steps.is_empty() && steps.iter().all(|s| s.backends().any(|b| b == "doc"))
+        })
+        .map(|(f, t, _)| (f.ext.clone(), t.ext.clone()))
+        .filter(|(from, _)| !EXTERNAL.contains(&from.as_str()) || external_sample(from).is_some())
+        .collect();
+    assert!(pairs.len() > 50, "only {} pairs", pairs.len());
+    run_pairs(pairs, &[("KILN_TEST_NO_HELPERS", "1")]);
+}
+
+/// Converts each pair with `kiln convert`, `envs` set for the run, and checks
+/// what it wrote. Prints a timing line, then fails listing every pair that
+/// didn't convert.
+fn run_pairs(pairs: Vec<(String, String)>, envs: &[(&str, &str)]) {
+    let started = Instant::now();
+    let total = pairs.len();
+    let queue = Mutex::new(pairs);
     let failures = Mutex::new(Vec::new());
     let workers = thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -56,6 +88,7 @@ fn every_supported_pair_converts() {
                     let (dir, input) = stage(&sample);
                     let out = Command::cargo_bin("kiln")
                         .unwrap()
+                        .envs(envs.iter().copied())
                         .arg("convert")
                         .arg(&input)
                         .arg(&to)
@@ -111,11 +144,40 @@ fn every_supported_pair_converts() {
 
     let mut failures = failures.into_inner().unwrap();
     failures.sort();
+    // On a CI runner, a pair that needs what the runner lacks is skipped and
+    // listed, not failed: Calibre isn't installed there, and without Media
+    // Foundation's codecs (KILN_CI_NO_MF=1) Kiln says the Media Feature Pack
+    // is missing. Anywhere else these fail as any other pair does.
+    let mut lacking: Vec<&str> = Vec::new();
+    if std::env::var_os("CI").is_some() {
+        lacking.push("Calibre isn't installed.");
+    }
+    if std::env::var_os("KILN_CI_NO_MF").is_some_and(|v| v == "1") {
+        lacking.push("Needs Windows' Media Feature Pack, which isn't installed.");
+    }
+    let (skipped, mut failures): (Vec<String>, Vec<String>) = failures
+        .into_iter()
+        .partition(|f| lacking.iter().any(|m| f.contains(m)));
+    if !skipped.is_empty() {
+        eprintln!(
+            "pairs: {} skipped, as this runner lacks what they need:",
+            skipped.len()
+        );
+        for s in &skipped {
+            eprintln!("  {}", s.trim_end());
+        }
+    }
+    failures.sort();
+    eprintln!(
+        "pairs: {total} pairs, {} failures, {:.1} s",
+        failures.len(),
+        started.elapsed().as_secs_f64()
+    );
     assert!(
         failures.is_empty(),
         "{} of {} pairs failed:\n{}",
         failures.len(),
-        pairs.len(),
+        total,
         failures.join("\n")
     );
 }

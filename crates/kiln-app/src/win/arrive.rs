@@ -443,11 +443,9 @@ impl App {
             self.invalidate();
             return;
         }
-        // A drop opens the wheel where it landed.
-        let at = self.screen_dips(ev.x, ev.y);
         self.set_top_info(None);
         if self.wheel.as_ref().is_some_and(|w| w.is_open()) {
-            // A wheel open for other files never stays over a plain drop:
+            // A list open for other files never stays over a plain drop:
             // a pick on it would convert those files, not the drop's.
             self.close_wheel();
         }
@@ -455,21 +453,20 @@ impl App {
         self.add(ev.paths.clone(), false);
         // Once the add is over: its folders walked, and a big folder's
         // prompt, if one asked, answered.
-        self.after_add_with(move |app, end| app.drop_added(at, &dropped, end));
+        self.after_add_with(move |app, end| app.drop_added(&dropped, end));
     }
 
     /// A drop on the window, once its files are added: it selects the
     /// drop's own rows, those it added and those of `dropped` already
-    /// listed, and opens the format wheel at `at` for them. An add that was
-    /// cancelled or met nothing it could list opens nothing, whatever is
-    /// selected.
-    pub(super) fn drop_added(&mut self, at: (f32, f32), dropped: &[PathBuf], end: &AddEnd) {
+    /// listed, and the side pane shows what they convert to. An add that
+    /// was cancelled or met nothing it could list selects nothing.
+    pub(super) fn drop_added(&mut self, dropped: &[PathBuf], end: &AddEnd) {
         if !end.cancelled {
             let rows = self.rows_of_drop(dropped, &end.fresh);
             if !rows.is_empty() {
                 self.files.select_only(&rows);
                 let paths = self.paths_of(&rows);
-                self.choice_for_arrivals(paths, at, Pour::AtPointer);
+                self.arrivals_selected(paths);
                 self.invalidate();
             }
         }
@@ -497,7 +494,7 @@ impl App {
     }
 
     /// `paths` arrived by Open with, Send to, a second launch or Add files:
-    /// once they stop arriving, the format choice opens for them.
+    /// once they stop arriving, they are selected.
     pub(super) fn arrive(&mut self, paths: &[PathBuf]) {
         let now = Instant::now();
         self.set_top_info(None);
@@ -517,9 +514,8 @@ impl App {
     }
 
     /// The files that arrived have stopped arriving: once they are all
-    /// listed and nothing is over the list, they are selected and the
-    /// format choice opens centred over the list, by the rule a plain
-    /// drop follows. Until then it waits.
+    /// listed and nothing is over the list, they are selected, as a drop's
+    /// are. Until then it waits.
     pub(super) fn arrivals_due(&mut self) {
         let now = Instant::now();
         // Nothing waits: taken, or acted on another way first.
@@ -567,9 +563,7 @@ impl App {
         }
         self.files.select_only(&rows);
         let paths = self.paths_of(&rows);
-        let l = self.layout();
-        let at = (l.list.x + l.list.w / 2.0, l.list.y + l.list.h / 2.0);
-        self.choice_for_arrivals(paths, at, Pour::OverList);
+        self.arrivals_selected(paths);
         self.invalidate();
     }
 
@@ -585,13 +579,12 @@ impl App {
             .collect()
     }
 
-    /// Files that just arrived, `paths`, selected: the format wheel opens
-    /// for them, poured as `pour` says from `at`, when they are of one
-    /// kind and it has something for them (spec 2.1). Kinds that share no
-    /// format are told so in an InfoBar at the top of the list.
-    /// Anything else is just listed.
-    pub(super) fn choice_for_arrivals(&mut self, paths: Vec<PathBuf>, at: (f32, f32), pour: Pour) {
-        if paths.is_empty() || self.wheel.as_ref().is_some_and(|w| w.is_open()) {
+    /// Files that just arrived, `paths`, selected: the side pane offers
+    /// what they convert to. Kinds that share no format are told so in an
+    /// InfoBar at the top of the list (S-2); kinds that share one are
+    /// listed, selected, as the pane offers what they share.
+    pub(super) fn arrivals_selected(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
             return;
         }
         if !self.engines.ready() {
@@ -601,21 +594,13 @@ impl App {
             let before = self.jobs_of(&paths);
             return self.when_engines_known(move |app| {
                 if app.jobs_of(&paths) == before {
-                    app.choice_for_arrivals(paths, at, pour);
+                    app.arrivals_selected(paths);
                 }
             });
         }
-        let kinds = wheel::kinds_in(&self.kiln, &paths);
         let offer = wheel::offer(WheelKind::Convert, &self.kiln, self.available(), &paths);
-        if ways_in::drop_opens_wheel(&offer, kinds) {
-            if self.files.convert_busy(&paths).is_none() {
-                self.open_wheel(WheelKind::Convert, paths, at, false, pour);
-            }
-        } else if matches!(offer, wheel::Offer::Mixed(_)) {
-            // Kinds that share nothing: said once, at the top of the list.
-            // Kinds that share a format are listed, selected, as the side
-            // pane offers what they share.
-            self.set_top_info(Some(ways_in::mixed_drop_info(paths.len())));
+        if matches!(offer, wheel::Offer::Mixed(_)) {
+            self.say_mixed_drop(paths.len());
         }
     }
 }

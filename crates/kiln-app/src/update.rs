@@ -95,7 +95,7 @@ fn latest_tag(json: &str) -> Option<String> {
 /// then a pre-release before the release itself. Build metadata (after
 /// `+`) is not compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Version {
+pub(crate) struct Version {
     core: (u64, u64, u64),
     /// The dot-separated parts after `-`; empty for a release.
     pre: Vec<Part>,
@@ -107,6 +107,18 @@ struct Version {
 enum Part {
     Number(u64),
     Word(String),
+}
+
+impl Version {
+    /// Its major, minor and patch numbers.
+    pub(crate) fn core(&self) -> (u64, u64, u64) {
+        self.core
+    }
+
+    /// Whether it is a release rather than a pre-release.
+    pub(crate) fn is_release(&self) -> bool {
+        self.pre.is_empty()
+    }
 }
 
 impl Ord for Version {
@@ -146,7 +158,7 @@ impl std::fmt::Display for Version {
 }
 
 /// "v1.2.3", "1.2", "1.2.3-rc.1" or "1.2.3+build" as a [`Version`].
-fn version(tag: &str) -> Option<Version> {
+pub(crate) fn version(tag: &str) -> Option<Version> {
     let text = tag.trim().trim_start_matches(['v', 'V']);
     let text = text.split('+').next()?;
     let (core, pre) = match text.split_once('-') {

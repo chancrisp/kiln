@@ -559,7 +559,8 @@ impl Blocks {
         if n > 8 {
             return None;
         }
-        let mut track = (first & (0xFF >> n)) as u64;
+        // In u32: an 8-byte number's mask shifts out every bit of a u8.
+        let mut track = u64::from(u32::from(first) & (0xFF >> n));
         for i in 1..n {
             track = (track << 8) | *b.get(i)? as u64;
         }
@@ -886,6 +887,26 @@ mod tests {
             .unwrap()
             .collect();
         assert_eq!(got, vec![at(1005, None)]);
+    }
+
+    #[test]
+    fn an_eight_byte_track_number_is_read_not_a_panic() {
+        // Track 1 written in the longest form: 0x01 then seven bytes.
+        let mut long = vec![0x01, 0, 0, 0, 0, 0, 0, 1];
+        long.extend(0i16.to_be_bytes());
+        long.extend([0x80, 9, 9]);
+        let cluster = [el(&[0xE7], &1000u16.to_be_bytes()), el(&[0xA3], &long)].concat();
+        let f = mkv_file(&[(&CLUSTER_ID, &cluster)]);
+        let got: Vec<_> = Blocks::new(File::open(f.path()).unwrap(), 1)
+            .unwrap()
+            .collect();
+        assert_eq!(
+            got,
+            vec![Ok(BlockTime {
+                time: 1000,
+                duration: None
+            })]
+        );
     }
 
     #[test]

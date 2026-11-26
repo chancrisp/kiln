@@ -103,6 +103,11 @@ impl JobError {
             Error::WrongContent { code, .. } => (plain::damaged_as(code), e.to_string(), None),
             Error::CutShort { code, .. } => (plain::cut_short(code), e.to_string(), None),
             Error::Decode { reason, .. } => (plain::unreadable_image(reason), e.to_string(), None),
+            Error::Unreadable { unsupported, .. } => (
+                plain::unreadable(&doing.source, *unsupported),
+                e.to_string(),
+                None,
+            ),
             Error::Encode { code, .. } => (plain::cannot_write(code), e.to_string(), None),
             Error::InputNotFound(_) => (plain::gone(), e.to_string(), None),
             Error::Io { source, .. } => (plain::io_failure(source.kind()), e.to_string(), None),
@@ -186,6 +191,10 @@ pub enum JobEvent {
     /// What a conversion leaves out ([`Kiln::drops`]), sent once, when the
     /// job starts, and only when there is something to say.
     Notes(JobId, Vec<String>),
+    /// The engine that ran a conversion's last step, by name ("Kiln",
+    /// "Pandoc", "LibreOffice"), sent once, after the job succeeds and
+    /// before `Finished`. Tools send none.
+    Engine(JobId, &'static str),
     Finished(JobId, Result<Vec<PathBuf>, JobError>),
 }
 
@@ -810,14 +819,22 @@ fn run(me: &Shared, job: Job, slots: Option<&Slots>) {
                 on_event(JobEvent::Notes(id, notes));
             }
         }
-        caught(&job.cancel, &doing, || match &job.kind {
-            JobKind::Convert { input, target } => {
-                kiln.convert_outputs(input, target, &job.options, &mut progress, &job.cancel)
-            }
+        let mut engine = None;
+        let result = caught(&job.cancel, &doing, || match &job.kind {
+            JobKind::Convert { input, target } => kiln
+                .convert_outputs_reporting(input, target, &job.options, &mut progress, &job.cancel)
+                .map(|(files, name)| {
+                    engine = Some(name);
+                    files
+                }),
             JobKind::Tool { tool, inputs } => {
                 kiln.run_tool_with(*tool, inputs, &job.options, &mut progress, &job.cancel)
             }
-        })
+        });
+        if let (Ok(_), Some(name)) = (&result, engine) {
+            on_event(JobEvent::Engine(id, name));
+        }
+        result
     };
     drop(admitted);
     if let Some((s, halves)) = held {

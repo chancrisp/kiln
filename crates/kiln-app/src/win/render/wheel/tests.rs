@@ -226,7 +226,6 @@ fn contrast() -> FluentPalette {
 fn main_window_frame(c: &Canvas, wv: &WheelView, p: &FluentPalette) -> Frame {
     let text = Text::new().unwrap();
     let rt = &c.rt;
-    let round = round_stroke(&c.factory).unwrap();
     let dash = dash_stroke(&c.factory).unwrap();
     let mark = mark_geometry(&c.factory).unwrap();
     let brush = unsafe { rt.CreateSolidColorBrush(&color(p.text, 1.0), None).unwrap() };
@@ -241,7 +240,6 @@ fn main_window_frame(c: &Canvas, wv: &WheelView, p: &FluentPalette) -> Frame {
         brush: &brush,
         wheel: &wheel,
         text: &text,
-        round: &round,
         dash: &dash,
         mark: &mark,
         base: Cell::new(Matrix3x2::identity()),
@@ -392,52 +390,53 @@ fn mixed_wheel() -> Wheel {
     w
 }
 
-#[test]
-fn a_formats_kind_is_a_two_dip_arc_inside_the_outer_edge_when_the_kinds_differ() {
-    let w = mixed_wheel();
-    let c = canvas_at(SIDE, 2.0);
-    let p = dark();
-    let mut v = view(&w);
-    v.hover = Some(Spot::Inner(0));
-    let f = frame(&c, &v, &WheelExtras::default(), &p);
-    let r = wheel::R_OUTER - wheel::KIND_ARC_INSET;
-    // A sound format's arc, in its kind's colour.
-    let (a0, a1) = wheel::segment(3, 6);
-    let (x, y) = polar(r, (a0 + a1) / 2.0);
-    assert!(
-        distance(f.at(x, y), p.kind(FileKind::Audio)) <= 12,
-        "{:?}",
-        f.at(x, y)
-    );
-    // Clear of it, the face.
-    let (x, y) = polar(r - 4.0, (a0 + a1) / 2.0);
-    assert_eq!(f.at(x, y), opaque(p.overlay));
-    // A picture format has its own colour's arc.
-    let (c0, c1) = wheel::segment(4 - 3, 6);
-    let (x, y) = polar(r, (c0 + c1) / 2.0);
-    assert!(
-        distance(f.at(x, y), p.kind(FileKind::Image)) <= 12,
-        "{:?}",
-        f.at(x, y)
-    );
-    // The lit segment has none: its face runs flat to the edge.
-    let (b0, b1) = wheel::segment(0, 6);
-    let (x, y) = polar(r, (b0 + b1) / 2.0);
-    assert_eq!(f.at(x, y), opaque(p.accent));
+/// The point `d` DIPs across from side angle `a` toward `toward` (+1 into
+/// the segment that starts there), at radius `r`.
+fn beside_side(a: f32, toward: f32, d: f32, r: f32) -> (f32, f32) {
+    let (s, c) = a.sin_cos();
+    (r * c - toward * d * s, r * s + toward * d * c)
 }
 
 #[test]
-fn formats_of_one_kind_have_no_arcs() {
-    // A photo's formats are all pictures: an arc on each would say nothing
-    // and a PDF's olive among them looked like a fault.
+fn kinds_are_groups_with_a_wider_gap_and_no_colour_of_their_own() {
+    // P-2: where the kind changes the segments stand GROUP_GAP apart, so a
+    // point 2 DIPs past the shared side is gap; between two of a kind it is
+    // a face. And no segment carries a kind colour.
+    let w = mixed_wheel();
+    let c = canvas_at(SIDE, 2.0);
+    for p in [dark(), light()] {
+        let f = frame(&c, &view(&w), &WheelExtras::default(), &p);
+        let r = (wheel::R_INNER + wheel::R_OUTER) / 2.0;
+        for radius in [wheel::R_INNER + 10.0, r, wheel::R_OUTER - 10.0] {
+            // Pictures end at 2, sound starts at 3: a group's edge.
+            let (a3, _) = wheel::segment(3, 6);
+            let (x, y) = beside_side(a3, 1.0, 2.0, radius);
+            assert_ne!(f.at(x, y), opaque(p.overlay), "{} gap at {radius}", p.name);
+            // Between 0 and 1, both pictures: the face.
+            let (a1, _) = wheel::segment(1, 6);
+            let (x, y) = beside_side(a1, 1.0, 2.0, radius);
+            assert_eq!(f.at(x, y), opaque(p.overlay), "{} face at {radius}", p.name);
+        }
+        // Just inside the outer edge, where the arcs were: the face.
+        for i in 0..6 {
+            let (a0, a1) = wheel::segment(i, 6);
+            let (x, y) = polar(wheel::R_OUTER - 3.0, (a0 + a1) / 2.0);
+            assert_eq!(f.at(x, y), opaque(p.overlay), "{} {i}", p.name);
+        }
+    }
+}
+
+#[test]
+fn formats_of_one_kind_have_even_gaps() {
+    // A photo's formats are all pictures: no group gap among them.
     let w = convert_wheel(6);
     let c = canvas_at(SIDE, 2.0);
     for p in [dark(), light()] {
         let f = frame(&c, &view(&w), &WheelExtras::default(), &p);
-        let r = wheel::R_OUTER - wheel::KIND_ARC_INSET;
+        let r = (wheel::R_INNER + wheel::R_OUTER) / 2.0;
         for i in 0..6 {
-            let (a0, a1) = wheel::segment(i, 6);
-            let (x, y) = polar(r, (a0 + a1) / 2.0);
+            let (a0, _) = wheel::segment(i, 6);
+            let (x, y) = beside_side(a0, 1.0, 2.0, r);
             assert_eq!(f.at(x, y), opaque(p.overlay), "{} {i}", p.name);
         }
     }
@@ -462,9 +461,9 @@ fn make_smaller_and_more_have_a_glyph_and_a_caption() {
             any_near(&f, (lx - 25.0, ly + 2.0, 50.0, 14.0), p.text_secondary, 40),
             "{i} caption"
         );
-        // No kind arc on them.
+        // Their face runs to the outer edge.
         let (a0, a1) = wheel::segment(i, n);
-        let (x, y) = polar(wheel::R_OUTER - wheel::KIND_ARC_INSET, (a0 + a1) / 2.0);
+        let (x, y) = polar(wheel::R_OUTER - 3.0, (a0 + a1) / 2.0);
         assert_eq!(f.at(x, y), opaque(p.overlay), "{i}");
     }
 }

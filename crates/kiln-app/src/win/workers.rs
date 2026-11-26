@@ -346,15 +346,18 @@ mod tests {
         ));
         // The thread itself survives a panic in its work.
         let (tx, rx) = mpsc::channel();
+        let (took_tx, took) = mpsc::channel();
         let w = Worker::start("kiln-test-panics", move |asked: Vec<u32>| {
             if asked.contains(&0) {
+                let _ = took_tx.send(());
                 panic!("made to fail");
             }
             tx.send(asked).unwrap();
         })
         .unwrap();
         w.send(0).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Asked once 0 is taken, so 1 comes on its own, after the panic.
+        took.recv().unwrap();
         w.send(1).unwrap();
         assert_eq!(
             rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
@@ -365,16 +368,19 @@ mod tests {
     #[test]
     fn a_worker_takes_everything_waiting_at_once() {
         let (tx, rx) = mpsc::channel();
+        let (took_tx, took) = mpsc::channel();
         let (go_tx, go_rx) = mpsc::channel::<()>();
         let go = std::sync::Mutex::new(go_rx);
         let w = Worker::start("kiln-test-worker", move |asked: Vec<u32>| {
             // The first call waits until the rest are queued.
+            let _ = took_tx.send(());
             let _ = go.lock().unwrap().recv();
             tx.send(asked).unwrap();
         })
         .unwrap();
         w.send(1).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The rest are queued once 1 is taken, however busy the machine.
+        took.recv().unwrap();
         w.send(2).unwrap();
         w.send(3).unwrap();
         go_tx.send(()).unwrap();
@@ -400,10 +406,12 @@ mod tests {
             GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
         let (tx, rx) = mpsc::channel();
+        let (took_tx, took) = mpsc::channel();
         let (go_tx, go_rx) = mpsc::channel::<()>();
         let go = std::sync::Mutex::new(go_rx);
         let e = Estimator::start_with(move |a: &EstimateAsk| {
             // The first waits until the rest are asked.
+            let _ = took_tx.send(a.dialog);
             let _ = go.lock().unwrap().recv();
             // SAFETY: the pseudo-handle of this thread, read only.
             let priority = unsafe { GetThreadPriority(GetCurrentThread()) };
@@ -411,7 +419,7 @@ mod tests {
                 .unwrap();
         });
         assert!(e.ask(est(1)).is_ok());
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(took.recv().unwrap(), 1);
         // Two more choices while the first is worked out: only the last
         // is, and the one before was stopped by the window.
         let second = est(2);

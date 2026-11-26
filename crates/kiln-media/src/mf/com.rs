@@ -3,7 +3,7 @@
 //! Foundation never sees a path), and a driver for a synchronous transform
 //! (an MFT).
 
-use crate::error::{MediaError, Result};
+use crate::error::{MediaError, Result, Stall};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -113,6 +113,16 @@ impl Drop for Mf {
             let _ = MFShutdown();
         }
     }
+}
+
+/// How many answers in a row with nothing in them a transform is given
+/// before it counts as broken. A working one gives a packet or asks for
+/// input within a few.
+const TRANSFORM_PATIENCE: u32 = 1_000;
+
+/// What a transform that stopped taking audio, and gave nothing, says.
+fn stopped_taking() -> MediaError {
+    MediaError::Encoder("the encoder stopped taking audio".into())
 }
 
 /// A Media Foundation failure while encoding, named. A full disk, which
@@ -844,11 +854,18 @@ impl Transform {
         let frames = (bytes.len() / self.frame_bytes as usize) as u64;
         let sample = sample(bytes, self.frames_in, frames, self.rate)?;
         self.frames_in += frames;
+        // A transform that won't take input says it has output to give; one
+        // that keeps saying so and gives nothing is broken.
+        let mut stall = Stall::new(TRANSFORM_PATIENCE);
         loop {
             // SAFETY: a sample we own, given to the transform.
             match unsafe { self.t.ProcessInput(0, &sample, 0) } {
                 Ok(()) => break,
-                Err(e) if e.code() == MF_E_NOTACCEPTING => self.pull(out)?,
+                Err(e) if e.code() == MF_E_NOTACCEPTING => {
+                    let had = out.len();
+                    self.pull(out)?;
+                    stall.turn(out.len() > had, stopped_taking)?;
+                }
                 Err(e) => return Err(failed("the encoder refused the audio", e)),
             }
         }
@@ -857,6 +874,9 @@ impl Transform {
 
     /// Collects every packet the transform has ready.
     fn pull(&mut self, out: &mut Vec<Vec<u8>>) -> Result<()> {
+        // An answer with no packet in it, again and again, is a broken
+        // transform: one that works asks for more input soon enough.
+        let mut stall = Stall::new(TRANSFORM_PATIENCE);
         loop {
             // SAFETY: the output buffer array has one entry, for stream 0. The
             // sample and events it holds afterwards are taken back and dropped.
@@ -886,6 +906,7 @@ impl Transform {
                     Err(e) => return Err(failed("the encoder failed", e)),
                 }
             };
+            stall.turn(got.is_some(), stopped_taking)?;
             if let Some(s) = got {
                 out.push(sample_bytes(&s)?);
             }
@@ -969,7 +990,9 @@ pub(crate) fn float_bytes(samples: &[f32], out: &mut Vec<u8>) {
     out.clear();
     out.reserve(samples.len() * 4);
     for s in samples {
-        out.extend_from_slice(&s.clamp(-1.0, 1.0).to_le_bytes());
+        // A NaN sample is silence, as the other sinks make it.
+        let s = if s.is_nan() { 0.0 } else { s.clamp(-1.0, 1.0) };
+        out.extend_from_slice(&s.to_le_bytes());
     }
 }
 
@@ -986,6 +1009,17 @@ pub(crate) fn i16_bytes(samples: &[f32], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nan_sample_reaches_the_encoder_as_silence() {
+        let mut out = vec![];
+        float_bytes(&[f32::NAN, 2.0, -0.5], &mut out);
+        let got: Vec<f32> = out
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(got, [0.0, 1.0, -0.5]);
+    }
 
     #[test]
     fn a_dll_windows_lacks_is_not_found_and_a_system_one_is() {

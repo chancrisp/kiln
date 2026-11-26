@@ -31,6 +31,9 @@ fn delay_load_media_foundation() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
     }
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    // As in kiln-app's build.rs: imports come from System32 only, never from
+    // the program's own folder.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 }
 
 /// The program names its PDB by file name only, not by the full path of the

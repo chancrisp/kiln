@@ -31,6 +31,12 @@ fn delay_load_media_foundation() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
     }
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    // The DLLs the program imports, delay-loaded ones included, are looked
+    // for in System32 only, never beside the program: a portable copy
+    // unzipped into Downloads can't be handed a planted DLL. Every import is
+    // a Windows DLL (the C runtime is static), and lame_enc.dll is loaded by
+    // name from the program's folder on purpose.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 }
 
 /// `KILN_COMMIT`, the commit being built, for crash files: with it, a

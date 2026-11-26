@@ -57,6 +57,15 @@ pub(super) struct Jobs {
     pub(super) taskbar_shown: Option<(u8, u32)>,
 }
 
+impl Jobs {
+    /// Forget what the taskbar button was told, so the next sync tells the
+    /// new one. True when it had been told anything.
+    pub(super) fn forget_taskbar(&mut self) -> bool {
+        self.taskbar = None;
+        self.taskbar_shown.take().is_some()
+    }
+}
+
 impl App {
     // Jobs.
 
@@ -77,6 +86,9 @@ impl App {
         quality: Option<Quality>,
         via: Via,
     ) {
+        // Once something converts, the mixed drop's "pick one at a time"
+        // has been acted on (S-2).
+        self.drop_mixed_info();
         // Make smaller and Resize ask first, in their own dialog: its
         // accent button starts the job (`start_tool`).
         if let Action::Tool(tool @ (Tool::Smaller | Tool::Resize), kind) = action {
@@ -429,6 +441,13 @@ impl App {
                 let note = model::job_note(&job.drops, job.note);
                 row_noted(&mut self.files, &self.motion, id, &job.paths, note);
             }
+            // Which engine made the file: the diagnostics log only, never a
+            // row, the details or the status.
+            JobEvent::Engine(id, name) => {
+                if let Some(job) = self.work.jobs.get(&id) {
+                    log(&engine_job_line(&job.paths, &job.action, name));
+                }
+            }
             JobEvent::Finished(id, result) => {
                 let Some(job) = self.work.jobs.remove(&id) else {
                     return;
@@ -736,12 +755,19 @@ impl App {
             .values()
             .map(|b| b.groups - b.pending)
             .sum();
+        // One per job: a merge's rows all show its one fraction, and the
+        // batch counts it as one group.
+        let mut seen = HashSet::new();
         let running: Vec<Option<f32>> = self
             .files
             .entries()
             .iter()
-            .filter_map(|e| match &e.job {
-                JobState::Running { fraction, .. } => Some(*fraction),
+            .enumerate()
+            .filter_map(|(i, e)| match &e.job {
+                JobState::Running { fraction, .. } => {
+                    let job = self.motion.rows.get(i).and_then(|r| r.job);
+                    (job.is_none() || seen.insert(job)).then_some(*fraction)
+                }
                 _ => None,
             })
             .collect();
@@ -760,6 +786,15 @@ impl App {
             .taskbar
             .get_or_insert_with(system::Taskbar::new)
             .set(hwnd, now);
+    }
+
+    /// The window has a new taskbar button, which shows no progress: set it
+    /// again if work showed some. The taskbar list is made again too, as
+    /// the old one may belong to an Explorer that has gone.
+    pub(super) fn taskbar_button_made(&mut self) {
+        if self.work.forget_taskbar() {
+            self.sync_taskbar();
+        }
     }
 
     /// A drop on the drag-wheel has finished all its jobs, and its results

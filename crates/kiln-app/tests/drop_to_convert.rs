@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use kiln_app::drag_watch::Verdict;
 use kiln_app::settings::{DRAG_WHEEL_LABEL, DRAG_WHEEL_NOTE};
+use kiln_app::win::float_wheel::NO_FILES_ENV;
 use kiln_app::win::hooks::{encode, WM_KILN_HOOK};
 use kiln_app::win::tray::{CMD_DRAG_WHEEL, CMD_QUIT};
 use tempfile::TempDir;
@@ -220,6 +221,11 @@ impl TestKiln {
     /// Start Kiln with `settings` as its settings.toml, if given, and wait
     /// for its window.
     fn start(settings: Option<&str>) -> TestKiln {
+        TestKiln::start_with(settings, &[])
+    }
+
+    /// As `start`, with these environment variables set for Kiln too.
+    fn start_with(settings: Option<&str>, env: &[(&str, &str)]) -> TestKiln {
         let one = ONE_KILN.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
             !a_kiln_runs(),
@@ -244,6 +250,7 @@ impl TestKiln {
             // Debug builds leave the start-up entry alone: none is read
             // or written.
             .env("KILN_TEST_RUN_KEY", "")
+            .envs(env.iter().copied())
             .spawn()
             .expect("kiln-app starts");
         let pid = child.id();
@@ -458,7 +465,11 @@ fn a_verdict_opens_the_wheel_without_showing_kiln() {
         eprintln!("skipped: no taskbar");
         return;
     }
-    let k = TestKiln::start(Some(ON));
+    // The wait for files is long here, so a close inside it is the close's
+    // doing whatever the load on the machine (it would be 250 ms).
+    const WAIT: Duration = Duration::from_secs(3);
+    let wait = WAIT.as_millis().to_string();
+    let k = TestKiln::start_with(Some(ON), &[(NO_FILES_ENV, &wait)]);
     assert!(wait_until(SETTLE, || k.hooked()));
     // Kiln hidden in the notification area, as it is while the
     // drag-wheel waits.
@@ -493,21 +504,20 @@ fn a_verdict_opens_the_wheel_without_showing_kiln() {
     // verdict opens it again.
     assert!(wait_until(SETTLE, || k.wheel().is_none()), "it stayed open");
     // Asked for now, the wheel opens no sooner, so it could close itself
-    // for want of files no sooner than NO_FILES_MS (250 ms) from here.
+    // for want of files no sooner than WAIT from here.
     let asked = Instant::now();
     k.verdict(Verdict::Open { x, y, tools: true });
     let mut seen = None;
     assert!(poll_until(SETTLE, || k.wheel().is_some(), &mut seen));
-    // A flip changes the ring, and a close closes it at once (it has drawn
-    // nothing yet, so there is nothing to fade): well inside those 250 ms,
-    // with 80 ms to spare, so this is the close's doing.
+    // A flip changes the ring, and a close closes it: inside WAIT, so this
+    // is the close's doing, not the wait's.
     k.verdict(Verdict::Flip);
     k.verdict(Verdict::Close);
     let mut gone = None;
     assert!(poll_until(SETTLE, || k.wheel().is_none(), &mut gone));
     let gone = gone.unwrap();
     assert!(
-        gone - asked < Duration::from_millis(170),
+        gone - asked < WAIT,
         "closed {:?} after it was asked for (seen after {:?})",
         gone - asked,
         seen.unwrap() - asked

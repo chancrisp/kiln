@@ -116,7 +116,7 @@ pub enum Control {
     SaveWhere,
     /// One radio button of Video's or Photos' Small, High and Best.
     Preset(DefaultSetting, Preset),
-    /// A quality ComboBox: Largest video size, Longest side, Sound,
+    /// A quality ComboBox: Largest video size, Largest photo size, Sound,
     /// PDF pages as pictures.
     Choice(DefaultSetting),
     /// The drag-wheel's ToggleSwitch.
@@ -332,7 +332,7 @@ pub const LOCATION: &str = "Location";
 // copy list names.
 pub const TITLE: &str = "Settings";
 pub const THEME_LABEL: &str = "Theme";
-pub const THEME_NOTE: &str = "System follows Windows' app mode.";
+pub const THEME_NOTE: &str = "Choose System to follow Windows' light or dark mode.";
 pub const THEME_CONTRAST_NOTE: &str =
     "A Windows contrast theme is on, so Kiln is using its colours.";
 pub const SAVE_WHERE_LABEL: &str = "Where new files go";
@@ -342,8 +342,8 @@ pub const VIDEO_LABEL: &str = "Video";
 pub const VIDEO_SIZE_LABEL: &str = "Largest video size";
 pub const VIDEO_SIZE_NOTE: &str = "Bigger videos are made smaller to fit.";
 pub const PHOTOS_LABEL: &str = "Photos";
-pub const PHOTO_SIZE_LABEL: &str = "Longest side";
-pub const PHOTO_SIZE_NOTE: &str = "In pixels.";
+pub const PHOTO_SIZE_LABEL: &str = "Largest photo size";
+pub const PHOTO_SIZE_NOTE: &str = "In pixels, on the longest side.";
 pub const SOUND_LABEL: &str = "Sound";
 pub const PAGE_DPI_LABEL: &str = "PDF pages as pictures";
 pub const FFMPEG_LINE: &str = "Comes with Kiln, as an LGPL build.";
@@ -841,7 +841,10 @@ mod tests {
         assert_eq!(
             &said[..9],
             [
-                ("Theme", Some("System follows Windows' app mode.")),
+                (
+                    "Theme",
+                    Some("Choose System to follow Windows' light or dark mode.")
+                ),
                 ("Where new files go", None),
                 ("Video", None),
                 (
@@ -849,7 +852,10 @@ mod tests {
                     Some("Bigger videos are made smaller to fit.")
                 ),
                 ("Photos", None),
-                ("Longest side", Some("In pixels.")),
+                (
+                    "Largest photo size",
+                    Some("In pixels, on the longest side.")
+                ),
                 ("Sound", None),
                 ("PDF pages as pictures", None),
                 (
@@ -872,9 +878,15 @@ mod tests {
                     Some("Other video formats, GIFs, and making videos smaller.")
                 ),
                 // No Microsoft Office card while Office to PDF is off.
-                ("LibreOffice", Some("Office files and documents to PDF.")),
-                ("Pandoc", Some("Documents to EPUB, HTML and Markdown.")),
-                ("Calibre", Some("E-books: EPUB, MOBI and AZW3.")),
+                (
+                    "LibreOffice",
+                    Some("Word 97, Pages, WordPerfect, slides, and Office layout in PDFs.")
+                ),
+                (
+                    "Pandoc",
+                    Some("RST, TeX, Org, AsciiDoc and other markup formats.")
+                ),
+                ("Calibre", Some("MOBI and AZW3 e-books.")),
             ]
         );
         assert_eq!(said[13], (format!("Kiln {CURRENT}").as_str(), None));
@@ -959,7 +971,7 @@ mod tests {
         };
         assert_eq!(
             note(false).as_deref(),
-            Some("System follows Windows' app mode.")
+            Some("Choose System to follow Windows' light or dark mode.")
         );
         assert_eq!(
             note(true).as_deref(),

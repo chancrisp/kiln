@@ -652,24 +652,24 @@ impl Kiln {
         }
 
         let mut total = 0.0;
+        let mut durations = Vec::with_capacity(inputs.len());
         for input in inputs {
-            total += ffmpeg::probe_duration(opts, input, ctx)?.unwrap_or(0.0);
+            let d = ffmpeg::probe_duration(opts, input, ctx)?;
+            total += d.unwrap_or(0.0);
+            durations.push(d);
         }
         let n = inputs.len();
         let mut graph = String::new();
+        // Whether the merge has sound: only when at least one video does.
+        let mut with_sound = true;
         if f.kind == Kind::Video {
             let (w, h) = ffmpeg::probe_size(opts, first, ctx)?.unwrap_or((1280, 720));
-            for i in 0..n {
-                graph.push_str(&format!(
-                    "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,\
-                     pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];\
-                     [{i}:a:0]aresample=48000[a{i}];"
-                ));
+            let mut sounds = Vec::with_capacity(n);
+            for input in inputs {
+                sounds.push(ffmpeg::has_audio(opts, input, ctx)?);
             }
-            for i in 0..n {
-                graph.push_str(&format!("[v{i}][a{i}]"));
-            }
-            graph.push_str(&format!("concat=n={n}:v=1:a=1[v][a]"));
+            with_sound = sounds.iter().any(|&s| s);
+            graph.push_str(&video_merge_graph(w, h, &sounds, &durations));
         } else {
             for i in 0..n {
                 graph.push_str(&format!(
@@ -685,7 +685,9 @@ impl Kiln {
         if f.kind == Kind::Video {
             args.extend(["-map", "[v]"].map(OsString::from));
         }
-        args.extend(["-map", "[a]"].map(OsString::from));
+        if with_sound {
+            args.extend(["-map", "[a]"].map(OsString::from));
+        }
         args.extend(f.ffmpeg.iter().map(OsString::from));
         let job = Encode {
             inputs,
@@ -762,6 +764,43 @@ fn border_box(img: &DynamicImage) -> Option<(u32, u32, u32, u32)> {
         return None;
     }
     Some((x0, y0, x1 - x0 + 1, y1 - y0 + 1))
+}
+
+/// FFmpeg's filter graph that merges videos into one `w` x `h` picture.
+/// `sounds` says which inputs have a sound track: one without gets silence
+/// as long as it is (`durations`), since `[i:a:0]` matching no stream stops
+/// FFmpeg. With no sound in any, the merge has none either. A silence of
+/// unknown length is a moment, which concat pads to the picture's length.
+fn video_merge_graph(w: u32, h: u32, sounds: &[bool], durations: &[Option<f64>]) -> String {
+    let n = sounds.len();
+    let with_sound = sounds.iter().any(|&s| s);
+    let mut graph = String::new();
+    for (i, &sound) in sounds.iter().enumerate() {
+        graph.push_str(&format!(
+            "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,\
+             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];"
+        ));
+        if sound {
+            graph.push_str(&format!("[{i}:a:0]aresample=48000[a{i}];"));
+        } else if with_sound {
+            let d = durations.get(i).copied().flatten().unwrap_or(0.001);
+            graph.push_str(&format!(
+                "anullsrc=r=48000:cl=stereo,atrim=duration={d:.3}[a{i}];"
+            ));
+        }
+    }
+    for i in 0..n {
+        graph.push_str(&format!("[v{i}]"));
+        if with_sound {
+            graph.push_str(&format!("[a{i}]"));
+        }
+    }
+    let a = u8::from(with_sound);
+    graph.push_str(&format!("concat=n={n}:v=1:a={a}[v]"));
+    if with_sound {
+        graph.push_str("[a]");
+    }
+    graph
 }
 
 /// The last `crop=w:h:x:y` that cropdetect reported.
@@ -872,6 +911,25 @@ mod tests {
             matches!(&err, Error::ToolUnavailable(m) if m == want),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn a_video_merge_gives_a_silent_video_silence() {
+        let g = video_merge_graph(64, 48, &[true, false], &[Some(1.0), Some(2.5)]);
+        assert!(g.contains("[0:a:0]aresample=48000[a0];"), "{g}");
+        assert!(!g.contains("[1:a:0]"), "{g}");
+        assert!(
+            g.contains("anullsrc=r=48000:cl=stereo,atrim=duration=2.500[a1];"),
+            "{g}"
+        );
+        assert!(
+            g.ends_with("[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"),
+            "{g}"
+        );
+        // No sound anywhere: none is made up.
+        let g = video_merge_graph(64, 48, &[false, false], &[None, None]);
+        assert!(!g.contains("anullsrc") && !g.contains(":a:0"), "{g}");
+        assert!(g.ends_with("[v0][v1]concat=n=2:v=1:a=0[v]"), "{g}");
     }
 
     #[test]

@@ -19,9 +19,13 @@ fn options(temp: &tempfile::TempDir) -> Options {
     }
 }
 
+// Kiln's own engine does the pairs among Markdown, HTML, DOCX, ODT, EPUB, RTF
+// and TXT (tests/doc_backend.rs). Pandoc keeps every pair that touches a type
+// only it reads or writes, which these tests use.
+
 #[test]
-fn markdown_to_docx() {
-    let (dir, input) = stage(&sample_for("md"));
+fn rst_to_docx() {
+    let (dir, input) = stage(&sample_for("rst"));
     let out = Kiln::new().convert(&input, "docx", &options(&dir)).unwrap();
     assert_eq!(out, dir.path().join("sample.docx"));
     assert_output(&out, "docx");
@@ -29,25 +33,25 @@ fn markdown_to_docx() {
 }
 
 #[test]
-fn docx_round_trips_to_markdown() {
+fn docx_round_trips_to_rst() {
     let (dir, input) = stage(&sample_for("docx"));
-    let out = Kiln::new().convert(&input, "md", &options(&dir)).unwrap();
-    assert_output(&out, "md");
+    let out = Kiln::new().convert(&input, "rst", &options(&dir)).unwrap();
+    assert_output(&out, "rst");
     let text = fs::read_to_string(&out).unwrap();
     assert!(text.contains("1222"), "table lost: {text}");
 }
 
 #[test]
-fn epub_to_html_is_standalone() {
+fn epub_to_tex_is_standalone() {
     let (dir, input) = stage(&sample_for("epub"));
-    let out = Kiln::new().convert(&input, "html", &options(&dir)).unwrap();
-    assert_output(&out, "html");
+    let out = Kiln::new().convert(&input, "tex", &options(&dir)).unwrap();
+    assert_output(&out, "tex");
 }
 
 #[test]
-fn html_to_rtf_and_plain_text() {
-    for target in ["rtf", "txt"] {
-        let (dir, input) = stage(&sample_for("html"));
+fn tex_and_org_to_markdown_and_plain_text() {
+    for (from, target) in [("tex", "md"), ("org", "txt")] {
+        let (dir, input) = stage(&sample_for(from));
         let out = Kiln::new().convert(&input, target, &options(&dir)).unwrap();
         assert_output(&out, target);
     }
@@ -91,7 +95,7 @@ fn missing_pandoc_says_where_to_get_it() {
         },
         ..options(&dir)
     };
-    let err = Kiln::new().convert(&input, "html", &opts).unwrap_err();
+    let err = Kiln::new().convert(&input, "rst", &opts).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Pandoc isn't installed. Get it from Settings > Helper apps."
@@ -167,6 +171,56 @@ fn picture_folder(name: &str, markdown: &str) -> (tempfile::TempDir, PathBuf) {
 }
 
 const TWO_LOCAL: &str = "![a](pic.png)\n\n![b](sub/pic%20two.png)\n";
+
+/// [`picture_folder`] with a reStructuredText note, `note.rst`: a type only
+/// Pandoc reads, so the conversions below run on Pandoc and its picture
+/// filter.
+fn rst_folder(name: &str, rst: &str) -> (tempfile::TempDir, PathBuf) {
+    let (dir, md) = picture_folder(name, "");
+    let note = md.with_file_name("note.rst");
+    fs::remove_file(&md).unwrap();
+    fs::write(&note, rst).unwrap();
+    (dir, note)
+}
+
+#[test]
+fn pandoc_keeps_the_local_pictures_of_an_rst() {
+    for target in ["docx", "odt", "epub"] {
+        let (dir, note) = rst_folder(
+            "pictures",
+            ".. image:: pic.png\n\n.. image:: sub/pic%20two.png\n\n\
+             .. image:: ../outside.png\n",
+        );
+        let out = Kiln::new().convert(&note, target, &options(&dir)).unwrap();
+        assert_output(&out, target);
+        assert_eq!(
+            pictures_in(&out).len(),
+            2,
+            "{target}: {:?}",
+            zip_names(&out)
+        );
+    }
+}
+
+#[test]
+fn pandoc_drops_an_rst_s_pictures_that_are_remote_or_too_big_or_not_pictures() {
+    let (dir, note) = rst_folder(
+        "pictures",
+        ".. image:: pic.png\n\n.. image:: notes.txt\n\n.. image:: drawing.svg\n\n\
+         .. image:: big.png\n\n.. image:: http://127.0.0.1:1/x.png\n",
+    );
+    let folder = note.parent().unwrap();
+    fs::write(folder.join("notes.txt"), "not a picture").unwrap();
+    fs::write(
+        folder.join("drawing.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg'/>",
+    )
+    .unwrap();
+    let big = fs::File::create(folder.join("big.png")).unwrap();
+    big.set_len(64 * 1024 * 1024 + 1).unwrap();
+    let out = Kiln::new().convert(&note, "docx", &options(&dir)).unwrap();
+    assert_eq!(pictures_in(&out).len(), 1, "{:?}", zip_names(&out));
+}
 
 #[test]
 fn local_pictures_are_kept() {
@@ -282,7 +336,7 @@ fn pictures_outside_the_folder_or_remote_are_dropped() {
 
 #[test]
 fn text_targets_keep_their_picture_references() {
-    // RST and HTML only name a picture, and fetch nothing, so each reference
+    // RST only names a picture, and fetches nothing, so each reference
     // stays as the author wrote it.
     let remote = format!("http://127.0.0.1:{BEACON_PORT}/x.png");
     let (dir, note) = picture_folder(
@@ -292,16 +346,15 @@ fn text_targets_keep_their_picture_references() {
              ![remote picture]({remote})\n"
         ),
     );
-    for (target, before) in [("rst", ".. figure:: "), ("html", "<img src=\"")] {
-        let out = Kiln::new().convert(&note, target, &options(&dir)).unwrap();
-        let text = fs::read_to_string(&out).unwrap();
-        // Each is a picture there, not text that happens to hold the address.
-        let lost: Vec<&str> = ["pic.png", "../outside.png", remote.as_str()]
-            .into_iter()
-            .filter(|address| !text.contains(&format!("{before}{address}")))
-            .collect();
-        assert!(lost.is_empty(), "{target} lost {lost:?}: {text}");
-    }
+    let before = ".. figure:: ";
+    let out = Kiln::new().convert(&note, "rst", &options(&dir)).unwrap();
+    let text = fs::read_to_string(&out).unwrap();
+    // Each is a picture there, not text that happens to hold the address.
+    let lost: Vec<&str> = ["pic.png", "../outside.png", remote.as_str()]
+        .into_iter()
+        .filter(|address| !text.contains(&format!("{before}{address}")))
+        .collect();
+    assert!(lost.is_empty(), "rst lost {lost:?}: {text}");
 }
 
 #[test]
@@ -321,8 +374,9 @@ fn encoded_ways_out_of_the_folder_are_dropped() {
 
 #[test]
 fn only_pictures_of_a_sane_size_are_kept() {
-    // A text file, an SVG and a PNG over 64 MB are dropped; a data: address
-    // is the document's own and stays, with the picture next to it.
+    // A text file and a PNG over 64 MB are dropped; a data: address is the
+    // document's own and stays, with the picture next to it. Kiln's engine
+    // draws an SVG as a picture, which Pandoc's filter would not let in.
     let (dir, note) = picture_folder(
         "pictures",
         "![a](pic.png)\n\n![b](notes.txt)\n\n![c](drawing.svg)\n\n![d](big.png)\n\n\
@@ -338,7 +392,7 @@ fn only_pictures_of_a_sane_size_are_kept() {
     let big = fs::File::create(folder.join("big.png")).unwrap();
     big.set_len(64 * 1024 * 1024 + 1).unwrap();
     let out = Kiln::new().convert(&note, "docx", &options(&dir)).unwrap();
-    assert_eq!(pictures_in(&out).len(), 2, "{:?}", zip_names(&out));
+    assert_eq!(pictures_in(&out).len(), 3, "{:?}", zip_names(&out));
 }
 
 #[test]

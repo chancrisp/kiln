@@ -14,6 +14,7 @@ use kiln_media::SourceInfo;
 use crate::audio::{self, AudioConverter};
 use crate::calibre::CalibreConverter;
 use crate::converter::{CancelToken, Context, Converter, Options, Progress, Request};
+use crate::doc::DocConverter;
 use crate::error::{Error, Result};
 use crate::facts::Facts;
 use crate::ffmpeg::FfmpegConverter;
@@ -37,7 +38,7 @@ pub struct Availability(HashMap<&'static str, bool>);
 
 /// Every backend a [`Kiln`] has: the ids of the converters
 /// `Kiln::with_registry` makes.
-const BACKENDS: [&str; 10] = [
+const BACKENDS: [&str; 11] = [
     "image",
     "ffmpeg",
     "pandoc",
@@ -45,6 +46,7 @@ const BACKENDS: [&str; 10] = [
     "libreoffice",
     "calibre",
     "pdf",
+    crate::doc::DOC,
     audio::AUDIO,
     audio::AUDIO_MF,
     crate::video::VIDEO,
@@ -63,13 +65,9 @@ impl Availability {
     }
 
     /// Whether `step` can run with what was found: on its backend, or on
-    /// its fallback.
+    /// any of its fallbacks.
     pub fn runs(&self, step: &Step) -> bool {
-        self.step_has(&step.backend, step)
-            || step
-                .fallback
-                .as_deref()
-                .is_some_and(|f| self.step_has(f, step))
+        step.backends().any(|b| self.step_has(b, step))
     }
 
     /// Whether `backend` can do `step`: for Office, the app that opens the
@@ -153,6 +151,9 @@ impl Availability {
 /// Whether a backend's engine is installed: the configured path, or
 /// where Kiln looks when none is set.
 fn engine_available(opts: &Options, backend: &str) -> bool {
+    if office::no_helpers_asked() && office::HELPERS.contains(&backend) {
+        return false;
+    }
     let e = &opts.engines;
     let path_var = crate::process::current_path();
     let found = |configured: Option<&Path>, name: &str| match configured {
@@ -160,7 +161,7 @@ fn engine_available(opts: &Options, backend: &str) -> bool {
         None => find_on_path(&path_var, name).is_some(),
     };
     match backend {
-        "image" | "pdf" | audio::AUDIO => true,
+        "image" | "pdf" | crate::doc::DOC | audio::AUDIO => true,
         audio::AUDIO_MF => audio::media_foundation_available(),
         // Media Foundation reads and writes it; without it FFmpeg does
         // every job (R59).
@@ -182,7 +183,13 @@ fn engine_available(opts: &Options, backend: &str) -> bool {
 }
 
 /// What a conversion that keeps only a PDF's text says it leaves out.
-pub const KEEPS_TEXT_ONLY: &str = "Keeps the text only: no pictures, tables or layout.";
+pub const KEEPS_TEXT_ONLY: &str =
+    "Keeps the text and its structure: no pictures, tables or page layout.";
+
+/// What a workbook conversion says when Kiln's own engine does it because
+/// LibreOffice isn't there: it carries the cells' values and nothing the
+/// cells were made from or how they look.
+pub const KEEPS_VALUES_ONLY: &str = "Keeps the values; formulas, charts and styles are left out.";
 
 /// What a conversion to a video type says of a video's subtitle tracks.
 pub const NO_SUBTITLES: &str = "Subtitles aren't kept.";
@@ -255,7 +262,7 @@ impl Kiln {
 
     /// Use a custom registry. Fails if a route names an unknown backend.
     pub fn with_registry(registry: Registry) -> Result<Self> {
-        let backends: [Box<dyn Converter>; 10] = [
+        let backends: [Box<dyn Converter>; 11] = [
             Box::new(ImageConverter),
             Box::new(FfmpegConverter),
             Box::new(PandocConverter),
@@ -263,6 +270,7 @@ impl Kiln {
             Box::new(LibreOfficeConverter),
             Box::new(CalibreConverter),
             Box::new(PdfConverter),
+            Box::new(DocConverter),
             Box::new(AudioConverter::PLAIN),
             Box::new(AudioConverter::MEDIA_FOUNDATION),
             Box::new(VideoConverter::new()),
@@ -383,8 +391,8 @@ impl Kiln {
     /// Output formats offered for `input`, split by whether the engines
     /// their routes need are installed: those that can run, and those that
     /// can't, each with the first missing backend ("ffmpeg"). A step with
-    /// a fallback that can't run names the fallback: Kiln can say where to
-    /// get LibreOffice, not Microsoft Office.
+    /// fallbacks that can't run names the last of them: Kiln can say where
+    /// to get LibreOffice, not Microsoft Office.
     pub fn targets_split(
         &self,
         input: &Path,
@@ -403,7 +411,7 @@ impl Kiln {
                 steps
                     .iter()
                     .find(|s| !available.runs(s))
-                    .map(|s| helper_of(s.fallback.as_deref().unwrap_or(&s.backend)).to_string())
+                    .map(|s| helper_of(s.last_resort()).to_string())
             });
             match missing {
                 Some(b) => blocked.push((to, b)),
@@ -505,7 +513,7 @@ impl Kiln {
     /// What converting `input` to `target` leaves out, as plain sentences
     /// to show with the job: "Keeps the first of 2 sound tracks.",
     /// "Subtitles aren't kept.", and for a PDF's text laid out as another
-    /// document, "Keeps the text only: no pictures, tables or layout.".
+    /// document, "Keeps the text and its structure: no pictures, tables or page layout.".
     ///
     /// No engine takes a video's subtitles, and FFmpeg takes its first sound
     /// track, so those sentences always hold. Kiln's own engines (a video to
@@ -521,6 +529,19 @@ impl Kiln {
     /// `subtitle_tracks`, 0 when not known), so a caller that has a file's
     /// `MediaInfo` already pays nothing. This reads nothing from the disk.
     pub fn drops(&self, input: &Path, target: &str, media: Option<&MediaInfo>) -> Vec<String> {
+        self.drops_with(input, target, media, &Options::default())
+    }
+
+    /// [`Kiln::drops`] with the helpers looked for where `opts` says: a
+    /// workbook that Kiln's own engine converts because no helper is there
+    /// loses its formulas, charts and styles, and is said to.
+    pub fn drops_with(
+        &self,
+        input: &Path,
+        target: &str,
+        media: Option<&MediaInfo>,
+        opts: &Options,
+    ) -> Vec<String> {
         let (Some(from), Some(to)) = (self.registry.format_of(input), self.registry.format(target))
         else {
             return vec![];
@@ -546,6 +567,20 @@ impl Kiln {
         }
         if self.registry.text_only(from, to) {
             notes.push(KEEPS_TEXT_ONLY.to_owned());
+        }
+        // A workbook that a helper would convert whole, left to Kiln's own
+        // engine, which reads the values.
+        let workbook = from.kind == Kind::Spreadsheet
+            && matches!(from.ext.as_str(), "xlsx" | "ods" | "xls")
+            && matches!(to.ext.as_str(), "xlsx" | "ods" | "html" | "pdf");
+        if workbook
+            && steps.iter().any(|s| {
+                s.fallback.iter().any(|b| b == crate::doc::DOC)
+                    && s.backends().find(|b| step_engine_available(opts, b, s))
+                        == Some(crate::doc::DOC)
+            })
+        {
+            notes.push(KEEPS_VALUES_ONLY.to_owned());
         }
         notes
     }
@@ -590,7 +625,7 @@ impl Kiln {
                 None => self.probe_with(input, opts, cancel),
             })
             .flatten();
-        self.drops(input, target, media.as_ref())
+        self.drops_with(input, target, media.as_ref(), opts)
     }
 
     /// Convert `input` to `target` (an extension such as "jpg") and return
@@ -627,6 +662,20 @@ impl Kiln {
         progress: &mut dyn FnMut(Progress),
         cancel: &CancelToken,
     ) -> Result<Vec<PathBuf>> {
+        self.convert_outputs_reporting(input, target, opts, progress, cancel)
+            .map(|(files, _)| files)
+    }
+
+    /// Like [`Kiln::convert_outputs`], and says which engine ran the last
+    /// step, by name: "Kiln", "Pandoc", "LibreOffice" and so on.
+    pub fn convert_outputs_reporting(
+        &self,
+        input: &Path,
+        target: &str,
+        opts: &Options,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &CancelToken,
+    ) -> Result<(Vec<PathBuf>, &'static str)> {
         if !(1..=100).contains(&opts.jpeg_quality) {
             return Err(Error::InvalidQuality(opts.jpeg_quality));
         }
@@ -675,6 +724,7 @@ impl Kiln {
         let mut written = Vec::new();
         // Where the last step writes, which is where it leaves its names.
         let mut last_out = PathBuf::new();
+        let mut ran = engine_name("");
         for (i, step) in steps.iter().enumerate() {
             let step_from = self
                 .registry
@@ -723,6 +773,7 @@ impl Kiln {
             }
 
             let engine = engine_name(used);
+            ran = engine;
             written = written_by(&temp_out);
             if written.is_empty() {
                 written.push(temp_out.clone());
@@ -749,15 +800,18 @@ impl Kiln {
         };
         let finals = place_all(&written, &last_out, &out_dir, &stem, &to.ext, unit)?;
         progress(Progress::Fraction(1.0));
-        Ok(finals)
+        Ok((finals, ran))
     }
 }
 
 impl Kiln {
-    /// Run one step on its backend, or on its fallback when `has` says the
-    /// backend's engine isn't there, when Office's app is already open
-    /// (decision 4), or when the backend leaves the file to LibreOffice
-    /// ([`Error::ForLibreOffice`]). Returns the backend that did it.
+    /// Run one step on its backend, or on the first of its fallbacks whose
+    /// engine `has` finds when the backend's isn't there. Each backend that
+    /// is there is tried in order, and the next is tried when Office's app
+    /// is already open (decision 4) or when the backend leaves the file to
+    /// LibreOffice ([`Error::ForLibreOffice`]). When no engine is there, the
+    /// last one runs, and says what is missing. Returns the backend that
+    /// did it.
     fn run_step<'s>(
         &self,
         step: &'s Step,
@@ -765,28 +819,24 @@ impl Kiln {
         ctx: &mut Context<'_>,
         has: &dyn Fn(&str) -> bool,
     ) -> Result<&'s str> {
-        let first = step.backend.as_str();
-        let Some(fallback) = step.fallback.as_deref() else {
-            self.converters[first]
-                .convert(req, ctx)
-                .map_err(needs_libreoffice)?;
-            return Ok(first);
-        };
-        if !has(first) {
-            self.converters[fallback].convert(req, ctx)?;
-            return Ok(fallback);
+        let mut order: Vec<&'s str> = step.backends().filter(|b| has(b)).collect();
+        if order.is_empty() || step.fallback.is_empty() {
+            // Nothing to choose from: the step's own backend, or the last
+            // resort, runs and says what it needs.
+            order = vec![if step.fallback.is_empty() {
+                step.backend.as_str()
+            } else {
+                step.last_resort()
+            }];
         }
-        match self.converters[first].convert(req, ctx) {
-            Err(Error::OfficeInUse { .. }) if has(fallback) => {
-                self.converters[fallback].convert(req, ctx)?;
-                Ok(fallback)
+        for (i, backend) in order.iter().enumerate() {
+            let later = i + 1 < order.len();
+            match self.converters[backend].convert(req, ctx) {
+                Err(Error::OfficeInUse { .. } | Error::ForLibreOffice) if later => {}
+                done => return done.map(|()| *backend).map_err(needs_libreoffice),
             }
-            Err(Error::ForLibreOffice) if fallback == "libreoffice" && has(fallback) => {
-                self.converters[fallback].convert(req, ctx)?;
-                Ok(fallback)
-            }
-            done => done.map(|()| first).map_err(needs_libreoffice),
         }
+        unreachable!("the last backend of the order returns")
     }
 }
 
@@ -918,6 +968,7 @@ pub(crate) fn engine_name(backend: &str) -> &'static str {
         "office" => "Microsoft Office",
         "libreoffice" => "LibreOffice",
         "calibre" => "Calibre",
+        crate::doc::DOC => "Kiln",
         // Kiln's own sound engine, with or without Media Foundation.
         audio::AUDIO | audio::AUDIO_MF => "Kiln",
         _ => "Kiln",
@@ -1269,15 +1320,18 @@ mod tests {
         let pdf = kiln.registry().format("pdf").unwrap();
         let steps = kiln.registry().route(docx, pdf).unwrap();
         assert!(!step_engine_available(&opts, "office", &steps[0]));
-        // Without LibreOffice too, the row names LibreOffice.
+        // Without LibreOffice too, a Word 97 file's row names LibreOffice,
+        // while a DOCX's PDF is Kiln's own.
         let no_lo = found.without(&["libreoffice"]);
-        let (_, blocked) = kiln.targets_split(Path::new("a.docx"), &no_lo);
+        let (_, blocked) = kiln.targets_split(Path::new("a.doc"), &no_lo);
         assert!(
             blocked
                 .iter()
                 .any(|(f, b)| f.ext == "pdf" && b == "libreoffice"),
             "{blocked:?}"
         );
+        let (usable, _) = kiln.targets_split(Path::new("a.docx"), &no_lo);
+        assert!(usable.iter().any(|f| f.ext == "pdf"));
     }
 
     #[test]
@@ -1302,12 +1356,19 @@ mod tests {
         for file in ["a.docx", "a.xlsx", "a.pptx", "a.csv", "a.doc"] {
             assert_eq!(pdf_of(file, &lo), (true, None), "{file}");
         }
-        // Neither: the row names LibreOffice, which Kiln can point to.
+        // Neither: Kiln's own engine makes the PDF of what it reads, and
+        // for the rest the row names LibreOffice, which Kiln can point to.
         let neither = Availability::all().without(&["office", "libreoffice"]);
-        assert_eq!(
-            pdf_of("a.docx", &neither),
-            (false, Some("libreoffice".to_owned()))
-        );
+        for file in ["a.docx", "a.xlsx", "a.csv", "a.md"] {
+            assert_eq!(pdf_of(file, &neither), (true, None), "{file}");
+        }
+        for file in ["a.doc", "a.pptx"] {
+            assert_eq!(
+                pdf_of(file, &neither),
+                (false, Some("libreoffice".to_owned())),
+                "{file}"
+            );
+        }
         // Word without PowerPoint: a presentation waits on LibreOffice.
         let word = Availability::all().without(&["office-powerpoint", "libreoffice"]);
         assert_eq!(pdf_of("a.docx", &word), (true, None));
@@ -1426,6 +1487,84 @@ mod tests {
             Err("LibreOffice isn't installed. Get it from Settings > Helper apps.".to_owned())
         );
         assert_eq!(count(&lo_calls), lo_before);
+    }
+
+    #[test]
+    fn a_step_tries_each_fallback_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("report.docx");
+        fs::write(&input, b"PK").unwrap();
+        let output = dir.path().join("output.pdf");
+        let counts: Vec<_> = (0..3)
+            .map(|_| std::sync::Arc::new(AtomicU64::new(0)))
+            .collect();
+        let kiln_with = |office: Option<fn() -> Error>, lo: Option<fn() -> Error>| {
+            let told = |id, n: usize, refuse| {
+                Box::new(Told {
+                    id,
+                    calls: counts[n].clone(),
+                    refuse,
+                })
+            };
+            Kiln::new()
+                .with_converter(told("office", 0, office))
+                .with_converter(told("libreoffice", 1, lo))
+                .with_converter(told("doc", 2, None))
+        };
+        let reg = Registry::builtin();
+        let (docx, pdf) = (reg.format("docx").unwrap(), reg.format("pdf").unwrap());
+        let step = reg.route(docx, pdf).unwrap()[0].clone();
+        assert_eq!(step.fallback, ["libreoffice", "doc"]);
+        let opts = Options::default();
+        let run = |k: &Kiln, has: &dyn Fn(&str) -> bool| {
+            let _ = fs::remove_file(&output);
+            let req = Request {
+                input: &input,
+                output: &output,
+                from: docx,
+                to: pdf,
+                options: &opts,
+            };
+            let cancel = CancelToken::new();
+            let mut ctx = Context {
+                progress: &mut |_| {},
+                cancel: &cancel,
+            };
+            k.run_step(&step, &req, &mut ctx, has)
+                .map(str::to_owned)
+                .map_err(|e| e.to_string())
+        };
+        let in_use = (|| Error::OfficeInUse { app: "Word" }) as fn() -> Error;
+        let to_lo = (|| Error::ForLibreOffice) as fn() -> Error;
+
+        // Everything there: Office leads.
+        assert_eq!(run(&kiln_with(None, None), &|_| true), Ok("office".into()));
+        // No Office: LibreOffice. Neither: Kiln's own engine.
+        assert_eq!(
+            run(&kiln_with(None, None), &|b| b != "office"),
+            Ok("libreoffice".into())
+        );
+        assert_eq!(
+            run(&kiln_with(None, None), &|b| b == "doc"),
+            Ok("doc".into())
+        );
+        // Word open and LibreOffice leaving it back: Kiln does it.
+        assert_eq!(
+            run(&kiln_with(Some(in_use), Some(to_lo)), &|_| true),
+            Ok("doc".into())
+        );
+        // Word open, no LibreOffice: Kiln does it too.
+        assert_eq!(
+            run(&kiln_with(Some(in_use), None), &|b| b != "libreoffice"),
+            Ok("doc".into())
+        );
+        assert_eq!(fs::read_to_string(&output).unwrap(), "doc");
+        // Only Kiln's engine is told when it is the one there.
+        let before: Vec<u64> = counts.iter().map(|c| c.load(Ordering::SeqCst)).collect();
+        run(&kiln_with(None, None), &|b| b == "doc").unwrap();
+        let after: Vec<u64> = counts.iter().map(|c| c.load(Ordering::SeqCst)).collect();
+        assert_eq!((after[0], after[1]), (before[0], before[1]));
+        assert_eq!(after[2], before[2] + 1);
     }
 
     #[test]

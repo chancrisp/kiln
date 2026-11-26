@@ -865,10 +865,12 @@ mod tests {
 
     fn waiting(row: usize, facts: Vec<(&'static str, String)>) -> insp::Inspector {
         insp::Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row,
             facts,
             targets: vec![],
-            more: false,
             helper: None,
             reason: None,
             smaller: false,
@@ -912,6 +914,7 @@ mod tests {
             kept,
             note: None,
             options: false,
+            recycle: false,
             place: String::new(),
             smaller: false,
             again: vec![],
@@ -939,6 +942,9 @@ mod tests {
         ));
         // Several files: the selection is what it shows.
         let several = |kinds: &str| I::Several {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             rows: vec![0, 1],
             count: 2,
             kinds: kinds.to_owned(),
@@ -946,7 +952,6 @@ mod tests {
             targets: vec![],
             none_shared: None,
             offered: vec![],
-            more: false,
             helper: None,
             smaller: false,
         };

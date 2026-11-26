@@ -13,7 +13,9 @@
 //! [`finish`] at exit. A write that fails is ignored.
 //!
 //! With the variable unset nothing is opened or written, and a frame costs
-//! one `OnceLock` check.
+//! one `OnceLock` check. Like the other test hooks it is read only by a
+//! debug build or one built with the `test-hooks` feature: the shipped
+//! build never reads it.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -23,6 +25,14 @@ use std::time::{Duration, Instant};
 
 /// The environment variable that names the file.
 const VARIABLE: &str = "KILN_FRAME_LOG";
+
+/// Whether this build reads the variable at all.
+const HOOKED: bool = cfg!(any(debug_assertions, feature = "test-hooks"));
+
+/// The variable's value as this build takes it: never, without the hooks.
+fn wanted(hooked: bool, value: Option<OsString>) -> Option<OsString> {
+    value.filter(|_| hooked)
+}
 
 /// How long frames may sit in the buffer before it is flushed.
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
@@ -114,7 +124,7 @@ fn open(value: Option<OsString>) -> Option<Sink> {
 /// Read the variable, once, and open the file if it names one. The first
 /// thing the app's `run` does, so the epoch is the process's start.
 pub fn start() {
-    LOG.get_or_init(|| open(std::env::var_os(VARIABLE)));
+    LOG.get_or_init(|| open(wanted(HOOKED, std::env::var_os(VARIABLE))));
 }
 
 /// The main window has ended a frame's drawing.
@@ -162,6 +172,14 @@ pub fn finish() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_build_with_the_test_hooks_reads_the_variable() {
+        let set = || Some(OsString::from(r"C:rames.log"));
+        assert_eq!(wanted(true, set()), set());
+        assert_eq!(wanted(false, set()), None);
+        assert_eq!(wanted(true, None), None);
+    }
 
     /// A writer that keeps what it is given and counts its flushes.
     #[derive(Default)]

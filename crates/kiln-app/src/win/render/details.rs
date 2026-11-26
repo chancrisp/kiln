@@ -7,7 +7,8 @@ use crate::win::text::{Ramp, Style};
 impl Draw<'_> {
     /// What happened to a failed job, as a ContentDialog over smoke (mock
     /// screen 8): its title, the plain line, the engine's lines in a card,
-    /// scrolling inside it, then Copy and Close, the accent, in the band.
+    /// scrolling inside it, then Copy and Close in the band. Neither is the
+    /// accent: a dialog with nothing to act on has none, as Help (P-1).
     /// Focus starts on Close.
     pub(super) fn dialog(&self, w: f32, h: f32, dv: &DetailsView, f: &FluentPalette) -> Result<()> {
         let l = &dv.layout;
@@ -62,7 +63,7 @@ impl Draw<'_> {
         let l = &dv.layout;
         for ((b, label, kind), r) in [
             (DialogButton::Copy, dv.copy_label, ButtonKind::Standard),
-            (DialogButton::Close, "Close", ButtonKind::Accent),
+            (DialogButton::Close, "Close", ButtonKind::Standard),
         ]
         .into_iter()
         .zip(&l.frame.buttons)

@@ -5,7 +5,7 @@ mod support;
 
 use std::path::Path;
 
-use kiln_core::{Engines, Error, Kiln, MediaInfo, Options, Registry};
+use kiln_core::{Availability, Engines, Error, Kiln, MediaInfo, Options, Registry};
 use support::{media_data, sample_for, stage};
 
 #[test]
@@ -195,15 +195,17 @@ fn drops_say_what_is_lost() {
     assert!(drops("a.mkv", "srt", Some(&two)).is_empty());
     assert!(drops("a.mp3", "wav", Some(&two)).is_empty());
 
-    // A PDF's text laid out again keeps the text only.
-    let text_only = ["Keeps the text only: no pictures, tables or layout."];
-    assert_eq!(drops("a.pdf", "docx", None), text_only);
+    // A PDF's text and structure laid out again keep just those.
+    let text_only = ["Keeps the text and its structure: no pictures, tables or page layout."];
     assert_eq!(drops("a.pdf", "md", None), text_only);
     assert_eq!(drops("a.PDF", "epub", None), text_only);
     assert_eq!(drops("a.pdf", "mobi", None), text_only);
-    assert_eq!(drops("a.pdf", ".odt", None), text_only);
     // Whatever else is said comes with it.
-    assert_eq!(drops("a.pdf", "docx", Some(&two)), text_only);
+    assert_eq!(drops("a.pdf", "md", Some(&two)), text_only);
+    // A PDF laid out as Word, OpenDocument or RTF keeps its looks too.
+    assert!(drops("a.pdf", "docx", None).is_empty());
+    assert!(drops("a.pdf", ".odt", None).is_empty());
+    assert!(drops("a.pdf", "rtf", Some(&two)).is_empty());
     // A PDF's pages as pictures, its text as text, and documents that hold
     // what they hold, lose nothing worth a line.
     assert!(drops("a.pdf", "png", None).is_empty());
@@ -267,7 +269,7 @@ fn drops_leave_out_the_first_of_note_where_kilns_engines_read_a_later_track() {
 fn the_notes_are_the_fixed_sentences() {
     assert_eq!(
         kiln_core::KEEPS_TEXT_ONLY,
-        "Keeps the text only: no pictures, tables or layout."
+        "Keeps the text and its structure: no pictures, tables or page layout."
     );
     assert_eq!(kiln_core::NO_SUBTITLES, "Subtitles aren't kept.");
     assert_eq!(
@@ -286,7 +288,9 @@ fn only_the_pdf_chains_are_text_only() {
     let pdf = r.format("pdf").unwrap();
     for (from, to, steps) in r.pairs() {
         let text_only = r.text_only(from, to);
-        // A PDF becomes another document type by way of its text.
+        // A PDF becomes Word, OpenDocument and RTF with its looks, and the
+        // other document types through Word by way of its text and
+        // structure.
         assert_eq!(
             text_only,
             from.ext == "pdf" && steps.len() > 1,
@@ -296,7 +300,10 @@ fn only_the_pdf_chains_are_text_only() {
         );
     }
     let to = |ext: &str| r.format(ext).unwrap();
-    assert!(r.text_only(pdf, to("docx")));
+    assert!(!r.text_only(pdf, to("docx")));
+    assert!(!r.text_only(pdf, to("odt")));
+    assert!(!r.text_only(pdf, to("rtf")));
+    assert!(r.text_only(pdf, to("md")));
     assert!(r.text_only(pdf, to("azw3")));
     assert!(!r.text_only(pdf, to("png")));
     assert!(!r.text_only(to("txt"), to("docx")));
@@ -345,4 +352,143 @@ fn heic_and_avif_are_read_by_the_image_backend() {
             "WEBP"
         ]
     );
+}
+
+/// Every `from->to` pair Kiln could convert before the document engine.
+const PAIRS_BEFORE: &str = "tests/pairs-before.txt";
+
+fn pair_lines() -> Vec<String> {
+    let r = Registry::builtin();
+    r.pairs()
+        .map(|(from, to, _)| format!("{}->{}", from.ext, to.ext))
+        .collect()
+}
+
+#[test]
+fn no_pair_lost() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(PAIRS_BEFORE);
+    if std::env::var_os("KILN_WRITE_PAIRS").is_some() {
+        let mut text = pair_lines().join("\n");
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let before = std::fs::read_to_string(&path).unwrap();
+    let now: std::collections::HashSet<String> = pair_lines().into_iter().collect();
+    let lost: Vec<&str> = before
+        .lines()
+        .filter(|l| !l.is_empty() && !now.contains(*l))
+        .collect();
+    assert!(lost.is_empty(), "pairs no longer supported: {lost:?}");
+}
+
+fn route_of(r: &Registry, from: &str, to: &str) -> Vec<kiln_core::Step> {
+    r.route(r.format(from).unwrap(), r.format(to).unwrap())
+        .unwrap_or_else(|| panic!("{from} to {to} has no route"))
+        .to_vec()
+}
+
+#[test]
+fn doc_pairs_use_kiln() {
+    let r = Registry::builtin();
+    for (from, to) in [
+        ("docx", "odt"),
+        ("md", "docx"),
+        ("rtf", "html"),
+        ("txt", "epub"),
+        ("mobi", "epub"),
+        ("mobi", "docx"),
+        ("mobi", "pdf"),
+        ("csv", "xlsx"),
+        ("xlsx", "csv"),
+        ("ods", "html"),
+        ("md", "pdf"),
+    ] {
+        let steps = route_of(&r, from, to);
+        let backends: Vec<&str> = steps.iter().map(|s| s.backend.as_str()).collect();
+        assert_eq!(backends, ["doc"], "{from} to {to}");
+    }
+}
+
+#[test]
+fn office_pdf_prefers_helpers() {
+    let r = Registry::builtin();
+    let steps = route_of(&r, "docx", "pdf");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].backend, "office");
+    assert_eq!(steps[0].fallback, ["libreoffice", "doc"]);
+    let steps = route_of(&r, "xlsx", "ods");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].backend, "libreoffice");
+    assert_eq!(steps[0].fallback, ["doc"]);
+    let steps = route_of(&r, "xls", "csv");
+    assert_eq!(steps[0].backend, "libreoffice");
+    assert_eq!(steps[0].fallback, ["doc"]);
+}
+
+#[test]
+fn nothing_needs_a_helper_in_scope() {
+    let kiln = Kiln::new();
+    let none = Availability::all().without(&["pandoc", "libreoffice", "calibre", "office"]);
+    let (usable, blocked) = kiln.targets_split(Path::new("sample.docx"), &none);
+    let codes =
+        |fs: &[&kiln_core::Format]| -> Vec<String> { fs.iter().map(|f| f.ext.clone()).collect() };
+    for ext in [
+        "md", "html", "odt", "epub", "rtf", "txt", "pdf", "png", "jpg",
+    ] {
+        assert!(codes(&usable).contains(&ext.to_owned()), "{ext} is usable");
+    }
+    // What is blocked is what only a helper does.
+    let mut blocked: Vec<(String, String)> = blocked
+        .into_iter()
+        .map(|(f, helper)| (f.ext.clone(), helper))
+        .collect();
+    blocked.sort();
+    let want = |ext: &str, helper: &str| (ext.to_owned(), helper.to_owned());
+    let mut expect: Vec<(String, String)> = [
+        "rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2", "ipynb", "pptx",
+    ]
+    .iter()
+    .map(|e| want(e, "pandoc"))
+    .collect();
+    expect.push(want("doc", "libreoffice"));
+    expect.push(want("mobi", "calibre"));
+    expect.push(want("azw3", "calibre"));
+    expect.sort();
+    assert_eq!(blocked, expect);
+
+    // A spreadsheet's own pairs need nothing either; the PDF falls back to
+    // Kiln, and only the legacy xls is LibreOffice's to write.
+    let (usable, blocked) = kiln.targets_split(Path::new("a.xlsx"), &none);
+    for ext in ["csv", "ods", "html", "pdf"] {
+        assert!(codes(&usable).contains(&ext.to_owned()), "{ext}");
+    }
+    let blocked: Vec<(&str, &str)> = blocked
+        .iter()
+        .map(|(f, h)| (f.ext.as_str(), h.as_str()))
+        .collect();
+    assert_eq!(blocked, [("xls", "libreoffice")]);
+}
+
+#[test]
+fn a_file_that_becomes_rst_needs_pandoc() {
+    let kiln = Kiln::new();
+    let none = Availability::all().without(&["pandoc"]);
+    for name in ["a.md", "a.docx"] {
+        let (usable, blocked) = kiln.targets_split(Path::new(name), &none);
+        assert!(blocked.iter().any(|(f, h)| f.ext == "rst" && h == "pandoc"));
+        assert!(usable.iter().all(|f| f.ext != "rst"), "{name}");
+        assert!(usable.iter().any(|f| f.ext == "html"), "{name}");
+    }
+}
+
+#[test]
+fn an_rst_file_needs_pandoc_for_everything() {
+    let kiln = Kiln::new();
+    let none = Availability::all().without(&["pandoc"]);
+    let (usable, blocked) = kiln.targets_split(Path::new("a.rst"), &none);
+    assert!(blocked
+        .iter()
+        .any(|(f, h)| f.ext == "docx" && h == "pandoc"));
+    assert!(usable.iter().all(|f| f.ext != "docx"));
 }

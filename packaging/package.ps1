@@ -188,8 +188,16 @@ if ($Pack) {
 
     $zip = Join-Path $dist "Kiln-$version-x64-portable.zip"
     Remove-Item -Force $zip -ErrorAction SilentlyContinue
+    # Everything inside one folder, Kiln-<version>: unzipped with "Extract
+    # here" into a folder such as Downloads, the programs still sit apart
+    # from whatever else is there.
+    $portRoot = Join-Path $dist 'portable'
+    Remove-Item -Recurse -Force $portRoot -ErrorAction SilentlyContinue
+    $portDir = Join-Path $portRoot "Kiln-$version"
+    New-Item -ItemType Directory -Force $portDir | Out-Null
     # The icon and License.rtf are the MSI's; the ZIP has LICENSE itself.
-    Get-ChildItem $stageDir -Exclude kiln.ico, License.rtf | Compress-Archive -DestinationPath $zip
+    Get-ChildItem $stageDir -Exclude kiln.ico, License.rtf | Copy-Item -Destination $portDir -Recurse
+    Compress-Archive -Path $portDir -DestinationPath $zip
     Write-Host "Wrote $zip"
 
     # The source of everything in the packages, as the GPL and the LGPL ask

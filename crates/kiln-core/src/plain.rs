@@ -152,6 +152,28 @@ pub fn damaged_as(code: &str) -> String {
     )
 }
 
+/// The row line for a document or workbook of type `code` that a password
+/// or copy protection locks.
+pub fn protected(code: &str) -> String {
+    format!(
+        "This {} is password-protected or copy-protected, so Kiln can't open it.",
+        code.to_ascii_uppercase()
+    )
+}
+
+/// The row line for a document or workbook of type `code` that Kiln's own
+/// engine couldn't read: damaged, or using something Kiln doesn't read.
+pub fn unreadable(code: &str, unsupported: bool) -> String {
+    if unsupported {
+        format!(
+            "Kiln can't convert this kind of {} file.",
+            code.to_ascii_uppercase()
+        )
+    } else {
+        damaged_as(code)
+    }
+}
+
 /// The row line for a file that stops before its end (`code` is the type,
 /// such as "JPG"): it can only be got again whole.
 pub fn cut_short(code: &str) -> String {
@@ -727,6 +749,32 @@ mod tests {
         assert_eq!(
             from_media(MediaError::NeedsMediaFoundation).to_string(),
             "Needs Windows' Media Feature Pack, which isn't installed."
+        );
+    }
+
+    #[test]
+    fn a_document_kiln_could_not_read_is_not_called_an_image() {
+        assert_eq!(
+            unreadable("docx", false),
+            "This file looks damaged, or isn't really a DOCX. Try opening it in another app."
+        );
+        assert_eq!(
+            unreadable("xlsx", false),
+            "This file looks damaged, or isn't really an XLSX. Try opening it in another app."
+        );
+        // A file that is fine but uses something Kiln doesn't read isn't
+        // called damaged.
+        assert_eq!(
+            unreadable("doc", true),
+            "Kiln can't convert this kind of DOC file."
+        );
+    }
+
+    #[test]
+    fn a_protected_document_says_so() {
+        assert_eq!(
+            protected("docx"),
+            "This DOCX is password-protected or copy-protected, so Kiln can't open it."
         );
     }
 }

@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -543,4 +544,44 @@ pub fn video_with_tracks(dir: &Path, name: &str, subtitles: &str) -> PathBuf {
         String::from_utf8_lossy(&made.stderr)
     );
     out
+}
+
+/// Runs `f` on a parser thread and waits for it, as the app runs jobs.
+pub fn on_parser<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    kiln_core::spawn_parser("kiln-test", f)
+        .expect("start a parser thread")
+        .join()
+        .expect("the parser thread finished without panicking")
+}
+
+/// Checks that Kiln's own engine can do `from` to `to`, so a test of it is of
+/// that engine. A pair that a helper leads has to be run with the helpers
+/// hidden.
+pub fn kiln_does(from: &str, to: &str) {
+    let registry = kiln_core::Registry::builtin();
+    let (_, _, steps) = registry
+        .pairs()
+        .find(|(f, t, _)| f.ext == from && t.ext == to)
+        .unwrap_or_else(|| panic!("no {from} to {to} pair"));
+    assert!(
+        steps.iter().all(|s| s.backends().any(|b| b == "doc")),
+        "{from} to {to} isn't done by Kiln"
+    );
+}
+
+/// Converts `input` to `to` on a parser thread, with its job folder outside
+/// the input's own. Returns what it did and how long it took.
+pub fn convert_doc(input: &Path, to: &str) -> (kiln_core::Result<PathBuf>, Duration) {
+    let input = input.to_path_buf();
+    let to = to.to_owned();
+    let work = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let result = on_parser(move || {
+        let options = kiln_core::Options {
+            temp_root: Some(work.path().join("work")),
+            ..kiln_core::Options::default()
+        };
+        kiln_core::Kiln::new().convert(&input, &to, &options)
+    });
+    (result, started.elapsed())
 }

@@ -82,9 +82,52 @@ impl MediaError {
 
 pub type Result<T> = std::result::Result<T, MediaError>;
 
+/// Counts the turns in a row of a loop that waits on Windows (an encoder
+/// that won't take input, a reader that gives nothing) and got nothing, so a
+/// broken one can't hold the loop for ever: past `limit` it is `stuck`.
+pub(crate) struct Stall {
+    idle: u32,
+    limit: u32,
+}
+
+impl Stall {
+    pub(crate) const fn new(limit: u32) -> Self {
+        Stall { idle: 0, limit }
+    }
+
+    /// One more turn: `moved` when it got something, which starts the count
+    /// again. `stuck` once more than `limit` turns in a row got nothing.
+    pub(crate) fn turn(&mut self, moved: bool, stuck: impl FnOnce() -> MediaError) -> Result<()> {
+        if moved {
+            self.idle = 0;
+            return Ok(());
+        }
+        self.idle += 1;
+        if self.idle > self.limit {
+            return Err(stuck());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loop_that_gets_nothing_is_stopped_past_its_limit() {
+        let stuck = || MediaError::Encoder("stuck".into());
+        let mut s = Stall::new(3);
+        for _ in 0..3 {
+            assert!(s.turn(false, stuck).is_ok());
+        }
+        // Something came: the count starts again.
+        assert!(s.turn(true, stuck).is_ok());
+        for _ in 0..3 {
+            assert!(s.turn(false, stuck).is_ok());
+        }
+        assert!(matches!(s.turn(false, stuck), Err(MediaError::Encoder(_))));
+    }
 
     #[test]
     fn reading_marks_only_io_errors() {

@@ -119,7 +119,7 @@ impl Status {
     }
 
     /// How much longer "Added 2 files." has to stay, if it's still what the
-    /// footer says and its two seconds aren't up.
+    /// footer says and its [`ways_in::ADDED_FOR`] isn't up.
     pub(super) fn hint_wait(&self) -> Option<Duration> {
         self.added
             .as_ref()
@@ -157,9 +157,12 @@ impl Status {
         // while Space does it. The selection is looked through only then.
         let status = ways_in::with_cancel_hint(status, self.working.as_deref(), space_cancels);
         // While several rows are selected, their count stands over all of
-        // that, unless something is running or went wrong.
+        // that, unless something is running or went wrong, or files were
+        // just added: "Added 2 files." is read first.
+        let fresh_add = added.is_some_and(|t| t < ways_in::ADDED_FOR);
         let count = model::selected_line(selected);
-        ways_in::footer_line(&status, count.as_deref(), running, self.alerting()).to_owned()
+        let stands = self.alerting() || fresh_add;
+        ways_in::footer_line(&status, count.as_deref(), running, stands).to_owned()
     }
 
     /// The empty window has no footer: what the status says, past the

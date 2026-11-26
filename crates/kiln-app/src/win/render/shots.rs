@@ -118,7 +118,6 @@ impl Shot {
 /// `Renderer` keeps them.
 struct Rig {
     text: Text,
-    round: ID2D1StrokeStyle,
     dash: ID2D1StrokeStyle,
     mark: ID2D1PathGeometry,
     brush: ID2D1SolidColorBrush,
@@ -131,7 +130,6 @@ fn rig(sh: &Shot) -> Rig {
     let text = Text::new().unwrap();
     let rt = &sh.rt;
     Rig {
-        round: round_stroke(&sh.factory).unwrap(),
         dash: dash_stroke(&sh.factory).unwrap(),
         mark: mark_geometry(&sh.factory).unwrap(),
         brush: unsafe {
@@ -179,7 +177,6 @@ fn title_shot_zoomed(
         brush: &g.brush,
         wheel: &g.wheel,
         text: &g.text,
-        round: &g.round,
         dash: &g.dash,
         mark: &g.mark,
         base: Cell::new(Matrix3x2::identity()),
@@ -231,7 +228,6 @@ fn kit_shot(
         brush: &g.brush,
         wheel: &g.wheel,
         text: &g.text,
-        round: &g.round,
         dash: &g.dash,
         mark: &g.mark,
         base: Cell::new(Matrix3x2::identity()),
@@ -737,7 +733,6 @@ fn empty_shot(
         brush: &g.brush,
         wheel: &g.wheel,
         text: &g.text,
-        round: &g.round,
         dash: &g.dash,
         mark: &g.mark,
         base: Cell::new(Matrix3x2::identity()),
@@ -1019,7 +1014,6 @@ fn a_video_without_a_frame_shows_its_kind_tile_and_not_the_shells_icon() {
             brush: &g.brush,
             wheel: &g.wheel,
             text: &g.text,
-            round: &g.round,
             dash: &g.dash,
             mark: &g.mark,
             base: Cell::new(Matrix3x2::identity()),
@@ -1186,7 +1180,6 @@ fn pane_shot(
         brush: &g.brush,
         wheel: &g.wheel,
         text: &g.text,
-        round: &g.round,
         dash: &g.dash,
         mark: &g.mark,
         base: Cell::new(Matrix3x2::identity()),
@@ -1222,8 +1215,8 @@ fn pane_shot(
                 message:
                     "This file looks damaged, or isn't really a PDF. Try opening it in another app."
                         .into(),
-                details: String::new(),
-                engine: None,
+                details: "xref table not found".into(),
+                engine: Some("Kiln"),
                 store_product: None,
             },
         ),
@@ -1244,11 +1237,15 @@ fn pane_shot(
     }
     files.select_only(&[pane.unwrap_or(0)]);
     let look = crate::inspector::Lookups {
+        tools_of: &|_| vec![],
+        settable_of: &|_, _| false,
+        text_only_of: &|_, _| false,
         kind_of: &|_| None,
         size_of: &|_| Some(1_000),
         note_of: &|_| None,
         saving_of: &|_| false,
         smaller_of: &|_| false,
+        recycle_of: &|_| false,
     };
     let model = crate::inspector::inspect(&files, &look);
     let rect = l.inspector.unwrap_or_default();
@@ -1271,8 +1268,7 @@ fn pane_shot(
             .map_or(0.0, |l| l.width);
         layout::kit::button_width(w, false).ceil()
     };
-    let more_w = button_w(crate::inspector::MORE_FORMATS);
-    let shape = layout::inspector_shape(&model, "", more_w, &measure, &button_w);
+    let shape = layout::inspector_shape(&model, "", &measure, &button_w);
     let name = model
         .file_row()
         .and_then(|row| entries.get(row))
@@ -1729,7 +1725,6 @@ fn the_tray_menu_draws_its_check_mark_and_words_in_every_theme() {
                 brush: &g.brush,
                 wheel: &g.wheel,
                 text: &g.text,
-                round: &g.round,
                 dash: &g.dash,
                 mark: &g.mark,
                 base: Cell::new(Matrix3x2::identity()),

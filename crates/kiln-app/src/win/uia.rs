@@ -19,7 +19,7 @@ use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, Result, BOOL, BSTR, PCWSTR,
 };
 use windows::Win32::Foundation::{
-    E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, VARIANT_FALSE, VARIANT_TRUE, WPARAM,
+    E_INVALIDARG, E_NOTIMPL, HWND, LPARAM, LRESULT, POINT, VARIANT_FALSE, VARIANT_TRUE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::SAFEARRAY;
@@ -832,6 +832,7 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
 /// Any element below the window, found by its key in the latest tree.
 #[implement(
     IRawElementProviderSimple,
+    IRawElementProviderSimple2,
     IRawElementProviderFragment,
     IInvokeProvider,
     ISelectionProvider,
@@ -957,6 +958,17 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         none()
+    }
+}
+
+/// A row's menu, the one the Menu key opens. Nothing else has one.
+impl IRawElementProviderSimple2_Impl for Element_Impl {
+    fn ShowContextMenu(&self) -> Result<()> {
+        let has = self.with(|_, n, _| Ok(matches!(n.id, Id::Row(_))))?;
+        if !has {
+            return Err(E_NOTIMPL.into());
+        }
+        self.ask(Verb::ContextMenu, true)
     }
 }
 

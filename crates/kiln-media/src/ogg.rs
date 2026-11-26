@@ -470,8 +470,9 @@ struct Layout {
 
 /// libopus's encoder as Kiln sets it up, for an Opus file ([`opus_sink`])
 /// and for the sound of a Matroska video ([`OpusPackets`]): the bitrate in
-/// constrained VBR, complexity 10, the surround layout, and the input turned
-/// to Vorbis order and held within full scale.
+/// constrained VBR, complexity 10, the surround layout (encoded as plain
+/// multistream), and the input turned to Vorbis order and held within full
+/// scale.
 struct OpusEnc {
     enc: *mut o::OpusMSEncoder,
     channels: usize,
@@ -532,6 +533,38 @@ impl OpusEnc {
                 "libopus can't start (error {error})"
             )));
         }
+        // More than two channels: the layout the surround encoder chose
+        // (its streams, coupled streams and mapping, as written in the
+        // OpusHead), but encoded by the plain multistream encoder, as
+        // FFmpeg's libopus does by default. The surround encoder's own rate
+        // control lost hold of the bitrate on some 5.1 under about 70 kbps,
+        // writing several times what was asked (64 asked, 344 written).
+        let enc = if count > 2 {
+            // SAFETY: `enc` is live and ours; it is freed before the new
+            // one is made from the layout it filled in.
+            unsafe { o::opus_multistream_encoder_destroy(enc) };
+            let mut error: c_int = 0;
+            // SAFETY: `mapping` holds `count` bytes the call above filled.
+            let plain = unsafe {
+                o::opus_multistream_encoder_create(
+                    OPUS_RATE as i32,
+                    count as c_int,
+                    streams,
+                    coupled,
+                    mapping.as_ptr(),
+                    application,
+                    &mut error,
+                )
+            };
+            if plain.is_null() || error != o::OPUS_OK {
+                return Err(encoder_error(format!(
+                    "libopus can't start (error {error})"
+                )));
+            }
+            plain
+        } else {
+            enc
+        };
         // From here `this` owns `enc`, and `Drop` frees it.
         let mut this = OpusEnc {
             enc,

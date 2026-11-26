@@ -18,8 +18,9 @@
 # [[route]] says which backend converts `from` types to `to` types. Every
 # from/to combination is a pair; identical types are skipped. Declaring the
 # same pair twice, in one route or across routes, is an error at load time.
-# A route may name a `fallback` backend: Kiln uses it for the pair when the
-# first backend's engine isn't installed or can't take the file now.
+# A route may name a `fallback`: one backend, or a list tried in order. Kiln
+# uses it for the pair when the first backend's engine isn't installed or
+# can't take the file now.
 #
 # [[chain]] reaches a pair no single engine can do by passing the file
 # through the `via` types in order, one engine after another. Every leg must
@@ -491,31 +492,73 @@ backend = "ffmpeg"
 from = ["mkv", "mp4"]
 to = ["srt", "vtt", "ass"]
 
+# Documents and spreadsheets are Kiln's own work (kiln-doc): among MD, HTML,
+# DOCX, ODT, EPUB, RTF and TXT, and from MOBI; to PDF from the text types;
+# and among XLSX, ODS and CSV. Word, Excel and LibreOffice lead only
+# where their layout or formulas matter (the routes below name them first,
+# with Kiln's engine last).
+[[route]]
+backend = "doc"
+from = ["md", "html", "docx", "odt", "epub", "rtf", "txt", "mobi"]
+to = ["md", "html", "docx", "odt", "epub", "rtf", "txt"]
+
+[[route]]
+backend = "doc"
+from = ["md", "html", "epub", "txt", "mobi"]
+to = ["pdf"]
+
+[[route]]
+backend = "doc"
+from = ["csv"]
+to = ["xlsx", "ods", "html"]
+
+[[route]]
+backend = "doc"
+from = ["xlsx", "ods"]
+to = ["csv", "html"]
+
+# Pandoc keeps every pair that touches a type only it reads or writes.
 [[route]]
 backend = "pandoc"
-from = ["md", "html", "docx", "odt", "epub", "rst", "tex", "org", "adoc", "typ", "wiki",
-        "textile", "dbk", "fb2", "ipynb"]
+from = ["rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2", "ipynb"]
 to = ["md", "html", "docx", "odt", "epub", "rst", "tex", "rtf", "txt", "org", "adoc", "typ",
       "wiki", "textile", "dbk", "fb2", "ipynb", "pptx"]
 
 [[route]]
+backend = "pandoc"
+from = ["md", "html", "docx", "odt", "epub"]
+to = ["rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2", "ipynb", "pptx"]
+
+[[route]]
 backend = "calibre"
 from = ["epub", "mobi", "azw3"]
-to = ["epub", "mobi", "azw3"]
+to = ["mobi", "azw3"]
 
-# Office files to PDF through Microsoft Office when it is installed (Word,
-# Excel and PowerPoint, each for its own files), else through LibreOffice.
+[[route]]
+backend = "calibre"
+from = ["azw3"]
+to = ["epub"]
+
+# Layout is the helpers' to lead. Word, Excel and PowerPoint (when installed)
+# make a PDF from their own files, then LibreOffice, then Kiln's own engine
+# where it has one.
 
 [[route]]
 backend = "office"
-fallback = "libreoffice"
-from = ["doc", "docx", "odt", "rtf", "txt"]
+fallback = ["libreoffice", "doc"]
+from = ["docx", "odt", "rtf"]
 to = ["pdf"]
 
 [[route]]
 backend = "office"
 fallback = "libreoffice"
-from = ["xlsx", "xls", "ods", "csv"]
+from = ["doc"]
+to = ["pdf"]
+
+[[route]]
+backend = "office"
+fallback = ["libreoffice", "doc"]
+from = ["xlsx", "ods", "xls", "csv"]
 to = ["pdf"]
 
 [[route]]
@@ -524,15 +567,40 @@ fallback = "libreoffice"
 from = ["pptx", "ppt", "odp"]
 to = ["pdf"]
 
-# LibreOffice takes the other office pairs Pandoc can't do: legacy binary
-# types, RTF and plain text as input, Apple and other read-only types,
-# spreadsheets, slides, and PDF from the types Office doesn't open. Pandoc
-# keeps the pairs it already has, such as DOCX to ODT.
+# LibreOffice keeps a workbook's formulas, charts and styles, so it leads for
+# XLSX and ODS into each other, and reads legacy XLS; Kiln's engine follows
+# when it isn't installed (values only for XLS).
+[[route]]
+backend = "libreoffice"
+fallback = "doc"
+from = ["xlsx"]
+to = ["ods"]
 
 [[route]]
 backend = "libreoffice"
-from = ["doc", "rtf", "txt", "pages", "wpd"]
+fallback = "doc"
+from = ["ods"]
+to = ["xlsx"]
+
+[[route]]
+backend = "libreoffice"
+fallback = "doc"
+from = ["xls"]
+to = ["xlsx", "ods", "csv", "html"]
+
+# LibreOffice does the rest Pandoc and Kiln's engine can't: legacy binary
+# types, Apple and other read-only types, writing XLS, and PDF from the types
+# Office doesn't open.
+
+[[route]]
+backend = "libreoffice"
+from = ["doc", "pages", "wpd"]
 to = ["doc", "docx", "odt", "rtf"]
+
+[[route]]
+backend = "libreoffice"
+from = ["rtf", "txt", "docx", "odt"]
+to = ["doc"]
 
 [[route]]
 backend = "libreoffice"
@@ -541,17 +609,17 @@ to = ["pdf"]
 
 [[route]]
 backend = "libreoffice"
-from = ["docx", "odt"]
-to = ["doc"]
-
-[[route]]
-backend = "libreoffice"
 from = ["vsdx", "pub"]
 to = ["pdf"]
 
 [[route]]
 backend = "libreoffice"
-from = ["xlsx", "xls", "ods", "csv", "numbers"]
+from = ["xlsx", "ods", "csv"]
+to = ["xls"]
+
+[[route]]
+backend = "libreoffice"
+from = ["numbers"]
 to = ["xlsx", "xls", "ods", "csv", "html"]
 
 [[route]]
@@ -609,43 +677,53 @@ from = ["svg", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "s
 via = ["png"]
 to = ["pdf"]
 
-# A PDF's text, laid out again as a document. Its pictures, tables and layout
-# are left behind, which `note = "text-only"` has Kiln say.
-[[chain]]
+# A PDF laid out again as a document, with its text, structure and looks.
+[[route]]
+backend = "pdf"
 from = ["pdf"]
-via = ["txt"]
-to = ["docx", "odt", "doc", "rtf"]
-note = "text-only"
+to = ["docx", "odt", "rtf"]
 
+# Through Word, the other document types keep the PDF's text and structure
+# only, which `note = "text-only"` has Kiln say.
 [[chain]]
 from = ["pdf"]
 via = ["docx"]
-to = ["md", "html", "epub", "rst", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2",
+to = ["doc", "md", "html", "epub", "rst", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2",
       "ipynb", "pptx"]
 note = "text-only"
 
 [[chain]]
 from = ["txt"]
 via = ["docx"]
-to = ["md", "html", "epub", "rst", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2",
-      "ipynb", "pptx"]
+to = ["rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2", "ipynb", "pptx"]
 
-# Pandoc documents to PDF and Word 97, laid out by LibreOffice.
+# Pandoc documents to PDF and Word 97, laid out by Word or LibreOffice when
+# they are installed, else by Kiln.
 [[chain]]
-from = ["md", "html", "epub", "rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk",
-        "fb2", "ipynb"]
+from = ["rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2", "ipynb"]
 via = ["docx"]
 to = ["pdf", "doc"]
 
-# Word 97, RTF, Pages and WordPerfect onward through Word.
+# Word 97 for the types that read straight into Kiln's engine.
 [[chain]]
-from = ["doc", "rtf", "pages", "wpd"]
+from = ["md", "html", "epub"]
+via = ["docx"]
+to = ["doc"]
+
+# Word 97, Pages and WordPerfect onward through Word.
+[[chain]]
+from = ["doc", "pages", "wpd"]
 via = ["docx"]
 to = ["md", "html", "epub", "txt"]
 
 # E-books.
 [[chain]]
-from = ["mobi", "azw3"]
+from = ["mobi"]
+via = ["epub"]
+to = ["rst", "tex", "org", "adoc", "typ", "wiki", "textile", "dbk", "fb2", "ipynb"]
+
+[[chain]]
+from = ["azw3"]
 via = ["epub"]
 to = ["md", "html", "docx", "odt", "rst", "tex", "rtf", "txt", "org", "adoc", "typ",
       "wiki", "textile", "dbk", "fb2", "ipynb"]
@@ -657,7 +735,7 @@ via = ["epub"]
 to = ["mobi", "azw3"]
 
 [[chain]]
-from = ["mobi", "azw3"]
+from = ["azw3"]
 via = ["docx"]
 to = ["pdf"]
 

@@ -5,13 +5,12 @@
 //! built into Windows (Windows.Data.Pdf), so no engine has to be
 //! installed. Everything that writes a PDF uses `lopdf`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use image::{DynamicImage, GenericImageView};
-use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::converter::{CancelToken, Context, Converter, Progress, Request};
@@ -34,6 +33,10 @@ impl Converter for PdfConverter {
                 (ctx.progress)(Progress::Indeterminate);
                 let text = extract_text(req.input)?;
                 fs::write(req.output, text).map_err(|e| Error::io(req.output, e))
+            }
+            ("pdf", "docx" | "odt" | "rtf") => {
+                (ctx.progress)(Progress::Indeterminate);
+                structured_document(req, ctx)
             }
             ("pdf", to) => render_pages(req, to, ctx),
             (from, "pdf") => {
@@ -105,6 +108,17 @@ fn load_reason(e: &str) -> String {
 
 /// The PDF's text, page by page. Scanned pages have none.
 fn extract_text(input: &Path) -> Result<String> {
+    let text = text_of(input)?;
+    if text.trim().is_empty() {
+        return Err(failed(
+            "the PDF has no text to take out. Its pages may be scanned images.",
+        ));
+    }
+    Ok(text)
+}
+
+/// The PDF's text, page by page, which is empty for a scan.
+fn text_of(input: &Path) -> Result<String> {
     let bytes = read(input)?;
     // pdf-extract panics on some malformed files; that is a failed
     // conversion, not a crash.
@@ -121,13 +135,48 @@ fn extract_text(input: &Path) -> Result<String> {
             .map_err(|e| failed(load_reason(&e.to_string())))
     })
     .map_err(|_| failed("the PDF's text couldn't be read."))??;
-    let text = tidy_text(&pages);
-    if text.trim().is_empty() {
-        return Err(failed(
-            "the PDF has no text to take out. Its pages may be scanned images.",
-        ));
+    Ok(tidy_text(&pages))
+}
+
+/// Scanned pages are drawn at this many dots per inch.
+const SCAN_DPI: f32 = 150.0;
+
+/// A PDF with no text, such as a scan, as a document of its pages drawn as
+/// pictures, each filling its page.
+fn scanned_document(req: &Request<'_>, ctx: &mut Context<'_>) -> Result<()> {
+    let mut pages: Vec<(&'static str, Vec<u8>, f32, f32)> = Vec::new();
+    let mut total = 0u64;
+    winpdf::render(req.input, SCAN_DPI, ctx, |png, page, count, ctx| {
+        let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .map_err(|e| failed(format!("a page couldn't be drawn ({e}).")))?;
+        let (w, h) = img.dimensions();
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode_image(&img.to_rgb8())
+            .map_err(|e| failed(format!("a page couldn't be drawn ({e}).")))?;
+        total += jpeg.len() as u64;
+        if total > kiln_doc::limits::MAX_MEDIA_BYTES {
+            return Err(Error::Unsafe(
+                "This file is too large for Kiln to convert.".to_owned(),
+            ));
+        }
+        // Points from pixels at the dots per inch the page was drawn at.
+        let pt = |px: u32| px as f32 * 72.0 / SCAN_DPI;
+        pages.push(("image/jpeg", jpeg, pt(w), pt(h)));
+        (ctx.progress)(Progress::Fraction((page + 1) as f32 / count as f32));
+        Ok(())
+    })?;
+    if pages.is_empty() {
+        return Err(failed("the PDF has no pages."));
     }
-    Ok(text)
+    let mut doc = kiln_doc::read::pdf::pages_as_pictures(pages).map_err(|e| writing(e, req))?;
+    doc.meta.title = req
+        .input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned());
+    doc.meta.title_is_fallback = doc.meta.title.is_some();
+    let stop = || ctx.cancel.is_cancelled();
+    kiln_doc::write_document_with(&doc, &req.to.ext, req.output, &stop).map_err(|e| writing(e, req))
 }
 
 /// Whether any of the first `pages` pages of `doc` draws text, so a scan
@@ -138,7 +187,7 @@ fn extract_text(input: &Path) -> Result<String> {
 pub(crate) fn text_in_first(doc: &Document, pages: u32) -> Result<bool> {
     let all = doc.get_pages();
     let first = (1..=pages).filter_map(|n| all.get(&n).copied());
-    if check_forms(doc, first).is_err() {
+    if !kiln_doc::read::pdf::forms_are_safe_on(doc, first) {
         return Ok(false);
     }
     // pdf-extract panics on some malformed files, as above.
@@ -161,13 +210,6 @@ pub(crate) fn text_in_first(doc: &Document, pages: u32) -> Result<bool> {
     .map_err(|_| failed("the PDF's text couldn't be read."))
 }
 
-/// Forms drawn inside forms may go this deep, counting the one a page
-/// draws. Real documents stop at a handful.
-pub(crate) const MAX_FORM_DEPTH: usize = 32;
-
-/// How far up the page tree a page's inherited entries are looked for.
-const MAX_PARENTS: usize = 64;
-
 fn self_reference() -> Error {
     Error::Unsafe("This PDF's pages refer to themselves, so Kiln can't read its text.".to_owned())
 }
@@ -178,195 +220,92 @@ fn self_reference() -> Error {
 /// are nested more than [`MAX_FORM_DEPTH`] deep, or a page is its own
 /// ancestor in the page tree, which pdf-extract also follows without end.
 pub(crate) fn forms_are_safe(doc: &Document) -> Result<()> {
-    check_forms(doc, doc.get_pages().into_values())
-}
-
-/// [`forms_are_safe`] for just `pages`.
-fn check_forms(doc: &Document, pages: impl IntoIterator<Item = ObjectId>) -> Result<()> {
-    let mut walk = FormWalk {
-        doc,
-        drawn: HashMap::new(),
-        walked: HashMap::new(),
-    };
-    for page in pages {
-        walk.page(page)?;
-    }
-    Ok(())
-}
-
-/// One step of the walk, which keeps its own stack so a hostile file can
-/// make it long but never deep.
-enum Step<'a> {
-    /// Draw `form` at `depth`; it takes `caller`'s resources if it has none.
-    Draw {
-        form: ObjectId,
-        caller: &'a Dictionary,
-        depth: usize,
-    },
-    /// Everything `form` draws has been walked.
-    Leave(ObjectId),
-}
-
-struct FormWalk<'a> {
-    doc: &'a Document,
-    /// The names each form's content draws, read once.
-    drawn: HashMap<ObjectId, Vec<Vec<u8>>>,
-    /// Forms already walked without trouble, with the resources they were
-    /// drawn with, and the deepest level they were walked at. Reaching one
-    /// again no deeper than that needs no second walk, so forms shared by
-    /// many others are walked once, not once for every way to reach them.
-    walked: HashMap<(ObjectId, *const Dictionary), usize>,
-}
-
-impl<'a> FormWalk<'a> {
-    fn page(&mut self, page: ObjectId) -> Result<()> {
-        let doc = self.doc;
-        let Some(resources) = page_resources(doc, page)? else {
-            return Ok(());
-        };
-        let content = doc.get_page_content(page).unwrap_or_default();
-        let mut stack = Vec::new();
-        push_forms(doc, &drawn_names(&content), resources, 1, &mut stack);
-        let mut on_path = HashSet::new();
-        while let Some(step) = stack.pop() {
-            let (form, caller, depth) = match step {
-                Step::Leave(form) => {
-                    on_path.remove(&form);
-                    continue;
-                }
-                Step::Draw {
-                    form,
-                    caller,
-                    depth,
-                } => (form, caller, depth),
-            };
-            if depth > MAX_FORM_DEPTH || on_path.contains(&form) {
-                return Err(self_reference());
-            }
-            let Some(stream) = doc.get_object(form).ok().and_then(|o| o.as_stream().ok()) else {
-                continue;
-            };
-            // As pdf-extract does: a form without resources of its own is
-            // drawn with those of whatever draws it.
-            let resources = dict_entry(doc, &stream.dict, b"Resources").unwrap_or(caller);
-            let key = (form, std::ptr::from_ref(resources));
-            if self
-                .walked
-                .get(&key)
-                .is_some_and(|&deepest| depth <= deepest)
-            {
-                continue;
-            }
-            self.walked.insert(key, depth);
-            on_path.insert(form);
-            stack.push(Step::Leave(form));
-            let names = self
-                .drawn
-                .entry(form)
-                .or_insert_with(|| drawn_names(&stream_content(stream)));
-            push_forms(doc, names, resources, depth + 1, &mut stack);
-        }
+    if kiln_doc::read::pdf::forms_are_safe(doc) {
         Ok(())
-    }
-}
-
-/// The entry `key` of `dict` when it is a dictionary, following a reference.
-fn dict_entry<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
-    let (_, object) = doc.dereference(dict.get(key).ok()?).ok()?;
-    object.as_dict().ok()
-}
-
-/// The resources `page` is drawn with: its own, or the nearest ancestor's.
-/// `Err` when the page tree above it loops or is more than `MAX_PARENTS`
-/// deep. The whole way up is checked, as pdf-extract also looks for the
-/// page's media box there.
-fn page_resources(doc: &Document, page: ObjectId) -> Result<Option<&Dictionary>> {
-    let mut found = None;
-    let mut seen = Vec::new();
-    let mut id = page;
-    loop {
-        if seen.contains(&id) || seen.len() >= MAX_PARENTS {
-            return Err(self_reference());
-        }
-        seen.push(id);
-        let Ok(node) = doc.get_dictionary(id) else {
-            break;
-        };
-        if found.is_none() {
-            found = dict_entry(doc, node, b"Resources");
-        }
-        match node.get(b"Parent").and_then(Object::as_reference) {
-            Ok(parent) => id = parent,
-            Err(_) => break,
-        }
-    }
-    Ok(found)
-}
-
-/// Pushes a step for each of `names` that `resources` names a stream for,
-/// all at `depth`.
-fn push_forms<'a>(
-    doc: &'a Document,
-    names: &[Vec<u8>],
-    resources: &'a Dictionary,
-    depth: usize,
-    stack: &mut Vec<Step<'a>>,
-) {
-    let Some(xobjects) = dict_entry(doc, resources, b"XObject") else {
-        return;
-    };
-    for name in names {
-        let Ok(object) = xobjects.get(name) else {
-            continue;
-        };
-        if let Ok((Some(form), Object::Stream(_))) = doc.dereference(object) {
-            stack.push(Step::Draw {
-                form,
-                caller: resources,
-                depth,
-            });
-        }
-    }
-}
-
-/// A stream's content with its filters undone, as pdf-extract reads it.
-fn stream_content(stream: &Stream) -> Vec<u8> {
-    if stream.filters().is_ok() {
-        stream
-            .decompressed_content()
-            .unwrap_or_else(|_| stream.content.clone())
     } else {
-        stream.content.clone()
+        Err(self_reference())
     }
 }
 
-/// The names `content` draws with the `Do` operator, each once.
-fn drawn_names(content: &[u8]) -> Vec<Vec<u8>> {
-    // Most content draws nothing, and is not worth parsing to find out.
-    if !content.windows(2).any(|w| w == b"Do") {
-        return Vec::new();
+/// A PDF as a Word, OpenDocument or RTF file laid out as its pages are:
+/// headings, paragraphs joined from their lines, fonts, sizes and colours,
+/// lists, tables, pictures and links. Where the layout can't be read with
+/// confidence, or the reading would lose text that the plain reading has,
+/// the file is the text-only one: a paragraph a line. A PDF with no text,
+/// such as a scan, is its pages as pictures.
+fn structured_document(req: &Request<'_>, ctx: &mut Context<'_>) -> Result<()> {
+    let text = text_of(req.input)?;
+    if text.trim().is_empty() {
+        return scanned_document(req, ctx);
     }
-    let Ok(content) = Content::decode(content) else {
-        return Vec::new();
+    let cancel = ctx.cancel;
+    let bytes = read(req.input)?;
+    let stop = || cancel.is_cancelled();
+    // pdf-extract panics on some malformed files; the reader catches that and
+    // the plain text is used.
+    let structure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let doc = Document::load_mem(&bytes).ok()?;
+        if doc.is_encrypted() || forms_are_safe(&doc).is_err() {
+            return None;
+        }
+        match kiln_doc::read::pdf::read_pdf(&doc, &stop) {
+            Ok(doc) => Some(Ok(doc)),
+            Err(kiln_doc::Error::Cancelled) => Some(Err(Error::Cancelled)),
+            Err(_) => None,
+        }
+    }))
+    .unwrap_or(None)
+    .transpose()?;
+    let plain =
+        || kiln_doc::read::read(text.as_bytes(), "txt", None, &stop).map_err(|e| writing(e, req));
+    let mut doc = match structure {
+        Some(doc) if keeps_the_text(&doc, &text) => doc,
+        _ => plain()?,
     };
-    let names: BTreeSet<Vec<u8>> = content
-        .operations
-        .iter()
-        .filter(|op| op.operator == "Do")
-        .filter_map(|op| op.operands.first()?.as_name().ok())
-        .map(<[u8]>::to_vec)
-        .collect();
-    names.into_iter().collect()
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    doc.meta.title = req
+        .input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned());
+    doc.meta.title_is_fallback = doc.meta.title.is_some();
+    kiln_doc::write_document_with(&doc, &req.to.ext, req.output, &stop).map_err(|e| writing(e, req))
 }
 
-/// Pages joined by a blank line, with trailing spaces gone and runs of
-/// blank lines cut to one.
+/// Whether `doc` holds nearly all of the characters that `text` has: the
+/// reading by structure may drop running headers and page numbers, but not more.
+fn keeps_the_text(doc: &kiln_doc::Document, text: &str) -> bool {
+    let kept = kiln_doc::read::pdf::visible_chars(doc);
+    let all = text.chars().filter(|c| !c.is_whitespace()).count();
+    // Running headers and page numbers are the only text that the structure
+    // may leave out, and list markers are counted back in.
+    kept + kept / 20 + 20 >= all && kept <= all + all / 5 + 20
+}
+
+fn writing(e: kiln_doc::Error, req: &Request<'_>) -> Error {
+    use kiln_doc::Error as Doc;
+    match e {
+        Doc::Damaged(reason) | Doc::Unsupported(reason) => Error::Encode {
+            code: req.to.code(),
+            reason,
+        },
+        Doc::Protected => failed("the PDF is protected with a password."),
+        Doc::TooLarge(_) => Error::Unsafe("This file is too large for Kiln to convert.".to_owned()),
+        Doc::Cancelled => Error::Cancelled,
+        Doc::Io(source) => Error::io(req.output, source),
+    }
+}
+
+/// Pages joined by a blank line, with trailing spaces gone, runs of blank
+/// lines cut to one, and Symbol and Wingdings bullets made real.
 fn tidy_text(pages: &[String]) -> String {
     let mut out = String::new();
     for page in pages {
         let mut blank = true;
         for line in page.lines() {
-            let line = line.trim_end();
+            let line = kiln_doc::read::pdf::real_bullets(line.trim_end());
+            let line = line.as_str();
             if line.is_empty() {
                 if !blank {
                     out.push('\n');
@@ -1502,6 +1441,7 @@ pub(crate) fn images_to_pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_doc::read::pdf::MAX_FORM_DEPTH;
 
     #[test]
     fn text_is_tidied() {
@@ -1510,6 +1450,18 @@ mod tests {
             "\n\nPage two\n\n".to_owned(),
         ];
         assert_eq!(tidy_text(&pages), "Title\n\nBody line\n\nPage two\n");
+    }
+
+    #[test]
+    fn symbol_and_wingdings_bullets_become_real_characters() {
+        let pages = vec![
+            "\u{f0b7} clay\n  \u{f0a7} glaze\n\u{f0d8} fire\nSymbol \u{f0b7} inside\n\u{f06c}ambda stays"
+                .to_owned(),
+        ];
+        assert_eq!(
+            tidy_text(&pages),
+            "\u{2022} clay\n  \u{25aa} glaze\n\u{27a2} fire\nSymbol \u{2022} inside\n\u{f06c}ambda stays\n"
+        );
     }
 
     #[test]

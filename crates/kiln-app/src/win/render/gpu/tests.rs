@@ -487,8 +487,17 @@ fn a_partial_present_keeps_the_rest_of_the_frame_before_it() {
     frame(&mut gpu, (0.0, 0.0, 1.0), None);
     frame(&mut gpu, (0.0, 1.0, 0.0), Some(first));
     frame(&mut gpu, (1.0, 1.0, 0.0), Some(second));
-    assert_eq!(gpu.owed, 0, "every present found its signal waiting");
-    assert!(!gpu.held, "and spent it");
+    // A shown window's swap chain signals for every present, as a hidden
+    // one never does. A frame waits only 20 ms for its signal and owes it
+    // past that, so on a loaded PC a signal can come late; it still comes,
+    // and settling takes it.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while gpu.owed > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        gpu.settle();
+    }
+    assert_eq!(gpu.owed, 0, "every present's signal came");
+    assert!(!gpu.held, "and was spent");
     pump(500);
     // SAFETY: a plain wait for the compositor's next frame.
     unsafe {

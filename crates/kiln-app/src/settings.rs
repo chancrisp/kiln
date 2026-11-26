@@ -17,7 +17,7 @@ use kiln_core::{Engines, Format, Options};
 use crate::quality::QualityDefaults;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Settings {
     /// Where Save dialogs start. Unset starts them in the last folder saved
     /// to, or the file's own folder. It no longer says where results go:
@@ -36,7 +36,7 @@ pub struct Settings {
     pub engines: EnginePaths,
     /// Retired, and unused: the conversions Kiln once counted per source
     /// type to learn suggestions. It is still read and thrown away, so a
-    /// file that has the table loads (unknown fields are refused), and never
+    /// file that has the table loads, and never
     /// written, so the table leaves the file the next time settings are
     /// saved.
     #[serde(default, skip_serializing, rename = "habits")]
@@ -61,7 +61,7 @@ pub struct Settings {
     pub(crate) retired_save_next: Retired,
     /// Retired, and unused: whether Kiln had asked about saving next to the
     /// original when the first result was ready. It is still read, so a
-    /// file that has it loads (unknown fields are refused), and never
+    /// file that has it loads, and never
     /// written, so it leaves the file the next time settings are saved.
     #[serde(default, skip_serializing)]
     pub save_asked: bool,
@@ -257,7 +257,7 @@ impl<'de> Deserialize<'de> for ThemeChoice {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct EnginePaths {
     #[serde(skip_serializing_if = "Option::is_none", with = "opt_path")]
     pub ffmpeg: Option<PathBuf>,
@@ -304,11 +304,13 @@ impl Engine {
     pub fn purpose(self) -> &'static str {
         match self {
             Engine::Ffmpeg => "Other video formats, GIFs, and making videos smaller.",
-            Engine::Pandoc => "Documents to EPUB, HTML and Markdown.",
+            Engine::Pandoc => "RST, TeX, Org, AsciiDoc and other markup formats.",
             // No promise of Office to PDF through Microsoft Office while
             // that route isn't offered as working.
-            Engine::LibreOffice => "Office files and documents to PDF.",
-            Engine::Calibre => "E-books: EPUB, MOBI and AZW3.",
+            Engine::LibreOffice => {
+                "Word 97, Pages, WordPerfect, slides, and Office layout in PDFs."
+            }
+            Engine::Calibre => "MOBI and AZW3 e-books.",
         }
     }
 
@@ -473,7 +475,83 @@ pub fn office_status(found: &kiln_core::office::Installed) -> OfficeStatus {
     }
 }
 
-/// Why settings.toml couldn't be used. The app carries on with defaults.
+/// The tables of settings.toml whose keys are read one at a time too.
+const TABLES: [&str; 2] = ["quality", "engines"];
+
+/// The keys of `table` that read as settings on their own, and the names
+/// of those that don't (`quality.page_dpi` for a key of a table). A key
+/// Kiln doesn't know reads, and is ignored when the whole is read.
+fn usable_keys(table: toml::Table) -> (toml::Table, Vec<String>) {
+    let reads = |key: &str, value: toml::Value| {
+        let mut one = toml::Table::new();
+        one.insert(key.to_owned(), value);
+        toml::Value::Table(one).try_into::<Settings>().is_ok()
+    };
+    let mut kept = toml::Table::new();
+    let mut reset = Vec::new();
+    for (key, value) in table {
+        match value {
+            toml::Value::Table(inner) if TABLES.contains(&key.as_str()) => {
+                let mut kept_inner = toml::Table::new();
+                for (k, v) in inner {
+                    let mut one = toml::Table::new();
+                    one.insert(k.clone(), v.clone());
+                    if reads(&key, toml::Value::Table(one)) {
+                        kept_inner.insert(k, v);
+                    } else {
+                        reset.push(format!("{key}.{k}"));
+                    }
+                }
+                kept.insert(key, toml::Value::Table(kept_inner));
+            }
+            value => {
+                if reads(&key, value.clone()) {
+                    kept.insert(key, value);
+                } else {
+                    reset.push(key);
+                }
+            }
+        }
+    }
+    (kept, reset)
+}
+
+/// What loading settings.toml left out (`reset`, now at their defaults)
+/// and brought into range (`moved`, with the value each has now), as one
+/// message, or `None` when nothing was changed.
+fn dropped_note(reset: &[String], moved: &[(String, String)]) -> Option<SettingsError> {
+    let mut said = Vec::new();
+    match reset {
+        [] => {}
+        [one] => said.push(format!(
+            "settings.toml: {one} couldn't be read, so it uses its default."
+        )),
+        many => said.push(format!(
+            "settings.toml: {} couldn't be read, so they use their defaults.",
+            and_list(many)
+        )),
+    }
+    for (key, now) in moved {
+        said.push(format!(
+            "settings.toml: {key} was out of range, so it is now {now}."
+        ));
+    }
+    (!said.is_empty()).then(|| {
+        said.push("Your other settings are kept.".to_owned());
+        SettingsError(said.join(" "))
+    })
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Why settings.toml couldn't be used. The message says what Kiln did instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsError(pub String);
 
@@ -521,19 +599,43 @@ const HEADER: &str = "\
 ";
 
 impl Settings {
+    /// Read `text` strictly: any value Kiln couldn't use is an error.
+    /// Loading the file at start-up uses [`Settings::parse_lenient`].
     pub fn parse(text: &str) -> Result<Settings, SettingsError> {
-        let s: Settings = toml::from_str(text).map_err(|e| {
+        match Settings::parse_lenient(text)? {
+            (s, None) => Ok(s),
+            (_, Some(e)) => Err(e),
+        }
+    }
+
+    /// Read `text` one key at a time. A key Kiln doesn't know (from a newer
+    /// Kiln, say) is ignored. A value of the wrong type is left out, and its
+    /// setting keeps its default; a number out of range is brought to the
+    /// nearest one allowed. Either way every other setting keeps its value,
+    /// and the second part says which keys were changed. Only a file that
+    /// isn't TOML at all is an error, and then nothing in it is used.
+    pub fn parse_lenient(text: &str) -> Result<(Settings, Option<SettingsError>), SettingsError> {
+        let table: toml::Table = toml::from_str(text).map_err(|e| {
             SettingsError(format!(
-                "settings.toml couldn't be read: {}",
+                "settings.toml couldn't be read: {}. Using the defaults.",
                 e.message().trim_end_matches('.')
             ))
         })?;
-        if !s.quality.is_valid() {
-            return Err(SettingsError(
-                "settings.toml has a quality value out of range".to_owned(),
-            ));
-        }
-        Ok(s.migrated())
+        let (kept, mut reset) = usable_keys(table);
+        // Each key was tried on its own, so together they read too; if
+        // they don't, nothing is used rather than half a file.
+        let mut s: Settings =
+            toml::Value::Table(kept)
+                .try_into()
+                .map_err(|e: toml::de::Error| {
+                    SettingsError(format!(
+                        "settings.toml couldn't be read: {}. Using the defaults.",
+                        e.message().trim_end_matches('.')
+                    ))
+                })?;
+        let moved = s.quality.bring_into_range(&mut reset);
+        let note = dropped_note(&reset, &moved);
+        Ok((s.migrated(), note))
     }
 
     /// A file from before phase 3 had the drag-wheel on unless it was
@@ -561,15 +663,15 @@ impl Settings {
     /// over by a save Kiln makes on its own (`Store`).
     pub fn load(path: &Path) -> (Settings, Option<SettingsError>) {
         match std::fs::read_to_string(path) {
-            Ok(text) => match Settings::parse(&text) {
-                Ok(s) => (s, None),
+            Ok(text) => match Settings::parse_lenient(&text) {
+                Ok((s, note)) => (s, note),
                 Err(e) => (Settings::default(), Some(e)),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
             Err(e) => (
                 Settings::default(),
                 Some(SettingsError(format!(
-                    "settings.toml couldn't be opened: {e}"
+                    "settings.toml couldn't be opened: {e}. Using the defaults."
                 ))),
             ),
         }
@@ -1297,10 +1399,10 @@ mod tests {
             lines,
             [
                 "Other video formats, GIFs, and making videos smaller.",
-                "Documents to EPUB, HTML and Markdown.",
+                "RST, TeX, Org, AsciiDoc and other markup formats.",
                 // No promise of Office to PDF through Microsoft Office.
-                "Office files and documents to PDF.",
-                "E-books: EPUB, MOBI and AZW3.",
+                "Word 97, Pages, WordPerfect, slides, and Office layout in PDFs.",
+                "MOBI and AZW3 e-books.",
             ]
         );
     }
@@ -1469,8 +1571,11 @@ mod tests {
     #[test]
     fn mistakes_are_reported_plainly() {
         for (text, needle) in [
-            ("colour = 'dark'", "colour"),
-            ("drag_wheel = 'sepia'", "sepia"),
+            ("drag_wheel = 'sepia'", "drag_wheel couldn't be read"),
+            (
+                "[quality]\npage_dpi = 5000",
+                "quality.page_dpi was out of range",
+            ),
             ("theme = ", "couldn't be read"),
         ] {
             let e = Settings::parse(text).unwrap_err();
@@ -1478,6 +1583,117 @@ mod tests {
             assert!(e.0.starts_with("settings.toml"));
             assert!(!e.0.contains('!'));
         }
+        // A key Kiln doesn't know, from a newer Kiln say, is no mistake.
+        assert_eq!(Settings::parse("colour = 'dark'"), Ok(Settings::default()));
+    }
+
+    /// A settings.toml with a folder chosen for new files, and `extra`.
+    fn with_save_to(dir: &Path, extra: &str) -> (Settings, Option<SettingsError>) {
+        let path = dir.join("settings.toml");
+        std::fs::write(&path, format!("save_to = 'D:\\Converted'\n{extra}")).unwrap();
+        Settings::load(&path)
+    }
+
+    #[test]
+    fn an_unknown_key_is_ignored_and_everything_else_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, e) = with_save_to(
+            dir.path(),
+            "colour = 'dark'\ntheme = 'nord'\n[quality]\nvideo = 'best'\nsharpness = 3\n\
+             [engines]\nimagemagick = 'C:\\im.exe'\n[future]\nthing = 1\n",
+        );
+        assert_eq!(e, None, "nothing worth telling");
+        assert_eq!(s.save_to, Some(PathBuf::from(r"D:\Converted")));
+        assert_eq!(s.theme, ThemeChoice::Nord);
+        assert_eq!(s.quality.video, kiln_core::Preset::Best);
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_resets_only_its_own_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, e) = with_save_to(
+            dir.path(),
+            "suggestions = 'yes'\ntheme = 'dark'\n[quality]\nvideo = 'best'\npage_dpi = 'lots'\n\
+             [engines]\npandoc = 5\nffmpeg = 'C:\\ffmpeg.exe'\n",
+        );
+        assert_eq!(s.save_to, Some(PathBuf::from(r"D:\Converted")));
+        assert_eq!(s.theme, ThemeChoice::Dark);
+        assert_eq!(s.quality.video, kiln_core::Preset::Best);
+        assert_eq!(s.engines.ffmpeg, Some(PathBuf::from(r"C:\ffmpeg.exe")));
+        // The three it couldn't use have their defaults.
+        let d = Settings::default();
+        assert_eq!(s.suggestions, d.suggestions);
+        assert_eq!(s.quality.page_dpi, d.quality.page_dpi);
+        assert_eq!(s.engines.pandoc, None);
+        let e = e.expect("the message").0;
+        assert_eq!(
+            e,
+            "settings.toml: engines.pandoc, quality.page_dpi and suggestions couldn't be read, \
+             so they use their defaults. Your other settings are kept."
+        );
+    }
+
+    #[test]
+    fn a_number_out_of_range_is_brought_into_range_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, e) = with_save_to(
+            dir.path(),
+            "[quality]\nimages = 'small'\npage_dpi = 5000\naudio_kbps = 9999\n",
+        );
+        assert_eq!(s.save_to, Some(PathBuf::from(r"D:\Converted")));
+        assert_eq!(s.quality.images, kiln_core::Preset::Small);
+        assert_eq!((s.quality.page_dpi, s.quality.audio_kbps), (600, Some(640)));
+        assert!(s.quality.is_valid());
+        let e = e.expect("the message").0;
+        assert!(
+            e.contains("quality.page_dpi was out of range, so it is now 600."),
+            "{e}"
+        );
+        assert!(
+            e.contains("quality.audio_kbps was out of range, so it is now 640."),
+            "{e}"
+        );
+        assert!(e.ends_with("Your other settings are kept."), "{e}");
+        // A table that isn't one is that one setting's mistake too.
+        let (s, e) = with_save_to(dir.path(), "quality = 5\n");
+        assert_eq!(s.save_to, Some(PathBuf::from(r"D:\Converted")));
+        assert_eq!(s.quality, QualityDefaults::default());
+        assert!(e.unwrap().0.contains("quality couldn't be read"));
+    }
+
+    #[test]
+    fn only_a_file_that_lost_a_value_is_copied_aside_before_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        // An unknown key alone: the file is readable, and a save made in the
+        // background is written with nothing copied aside.
+        std::fs::write(&path, "save_to = 'D:\\Converted'\nnewer = 1\n").unwrap();
+        let mut store = Store::new(Some(path.clone()));
+        let (mut s, e) = store.load();
+        assert_eq!(e, None);
+        s.told_about_tray = true;
+        store.save_background(&s).unwrap();
+        store.flush().unwrap();
+        assert!(!dir.path().join("settings.toml.bad").exists());
+        assert_eq!(Settings::load(&path).0.save_to, s.save_to);
+        // A value dropped: kept whole in settings.toml.bad before the next
+        // explicit save, and the folder is still set in what is written.
+        let bad = "save_to = 'D:\\Converted'\nsuggestions = 'yes'\n";
+        std::fs::write(&path, bad).unwrap();
+        let mut store = Store::new(Some(path.clone()));
+        let (mut s, e) = store.load();
+        assert!(e.is_some());
+        s.theme = ThemeChoice::Dark;
+        store.save(&s).unwrap();
+        store.flush().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("settings.toml.bad")).unwrap(),
+            bad
+        );
+        let (again, e) = Settings::load(&path);
+        assert_eq!(e, None);
+        assert_eq!(again.save_to, Some(PathBuf::from(r"D:\Converted")));
+        assert_eq!(again.theme, ThemeChoice::Dark);
     }
 
     /// How many temp files saving left in `dir`.
@@ -1930,7 +2146,7 @@ calibre = 'C:\Program Files\Calibre2\ebook-convert.exe'
     fn a_background_save_never_writes_over_an_unreadable_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        let bad = b"colour = 'dark'\noutput_folder = 'D:\\Mine'\n";
+        let bad = b"suggestions = 'yes'\noutput_folder = 'D:\\Mine'\n";
         std::fs::write(&path, bad).unwrap();
         let mut store = Store::new(Some(path.clone()));
         let (mut s, e) = store.load();
@@ -1948,7 +2164,7 @@ calibre = 'C:\Program Files\Calibre2\ebook-convert.exe'
     fn an_explicit_save_copies_an_unreadable_file_aside_first() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        let bad = b"colour = 'dark'\n";
+        let bad = b"suggestions = 'yes'\n";
         std::fs::write(&path, bad).unwrap();
         // Copies from an earlier time are kept too.
         let first = dir.path().join("settings.toml.bad");
@@ -2102,7 +2318,7 @@ calibre = 'C:\Program Files\Calibre2\ebook-convert.exe'
     fn an_unreadable_file_that_cant_be_copied_aside_is_not_written_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        let bad = b"colour = 'dark'\n";
+        let bad = b"suggestions = 'yes'\n";
         std::fs::write(&path, bad).unwrap();
         let mut store = Store::new(Some(path.clone()));
         let (mut s, e) = store.load();
@@ -2140,7 +2356,7 @@ calibre = 'C:\Program Files\Calibre2\ebook-convert.exe'
     fn a_background_save_alone_leaves_an_unreadable_file_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        let bad = b"colour = 'dark'\n";
+        let bad = b"suggestions = 'yes'\n";
         std::fs::write(&path, bad).unwrap();
         let mut store = Store::new(Some(path.clone()));
         let (mut s, _) = store.load();

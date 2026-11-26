@@ -115,7 +115,7 @@ pub fn convert(
         let _ = encoder_adapter(tune.codec, tune.encoder);
     }
     let mut job = Job::plan(input, target, preset, tune, info)?;
-    let part = part_path(output);
+    let part = free_part(output)?;
     let mut reporter = Reporter::new(progress);
     // Each pass removes its own `.part` on failure; a finished one is this
     // job's until it is renamed.
@@ -146,6 +146,28 @@ fn part_path(output: &Path) -> PathBuf {
     name.push(".part");
     PathBuf::from(name)
 }
+
+/// The first name for the job's `.part` that no file has: `output.part`,
+/// else `output.1.part`, `output.2.part` and on. A `.part` a killed run left
+/// is never opened, replaced or removed here, as this can't tell whose it
+/// is; the job writes beside it, and the folder it is in goes with it.
+fn free_part(output: &Path) -> Result<PathBuf> {
+    let first = part_path(output);
+    if !first.exists() {
+        return Ok(first);
+    }
+    (1..=PART_TRIES)
+        .map(|n| {
+            let mut name = OsString::from(output.as_os_str());
+            name.push(format!(".{n}.part"));
+            PathBuf::from(name)
+        })
+        .find(|p| !p.exists())
+        .ok_or_else(|| MediaError::Io(std::io::Error::from(std::io::ErrorKind::AlreadyExists)))
+}
+
+/// How many other `.part` names are tried before the job gives up.
+const PART_TRIES: u32 = 100;
 
 /// Renames `from` to `to`, which must not exist: a file that has appeared
 /// there since the job started is never replaced.
@@ -1448,6 +1470,21 @@ fn failing_write() -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_part_a_killed_run_left_is_stepped_around_never_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("output.mp4");
+        assert_eq!(free_part(&out).unwrap(), dir.path().join("output.mp4.part"));
+        let stale = dir.path().join("output.mp4.part");
+        std::fs::write(&stale, b"left by a killed run").unwrap();
+        std::fs::write(dir.path().join("output.mp4.1.part"), b"and another").unwrap();
+        assert_eq!(
+            free_part(&out).unwrap(),
+            dir.path().join("output.mp4.2.part")
+        );
+        assert_eq!(std::fs::read(&stale).unwrap(), b"left by a killed run");
+    }
 
     /// A muxer that notes what it is given.
     #[derive(Clone, Default)]

@@ -122,6 +122,8 @@ pub(in crate::win) struct Opening {
     /// 31 MB"), which the dialog's sub-line uses. `None` when the
     /// file has no row, as on the drag-wheel.
     pub facts: Option<String>,
+    /// Where the results go, for the result card's second line.
+    pub saving: crate::smaller::Saving,
 }
 
 /// The options dialog (spec 2.2) while it is open, and while it fades
@@ -141,10 +143,12 @@ pub(in crate::win) struct Sheet {
     /// since the tracks of a video are known only then.
     notes: Vec<String>,
     /// Every file becomes the target by way of its text alone, so the
-    /// target line says "(text only)" (`model::text_only_for`).
+    /// target line says "(text and structure)" (`model::text_only_for`).
     text_only: bool,
     names: Vec<String>,
     bytes: u64,
+    /// Where the results go, for the result card's second line.
+    saving: crate::smaller::Saving,
     /// The one file's row facts, for the sub-line.
     facts: Option<String>,
     /// The index (into the layout's controls) of the control the pointer
@@ -251,6 +255,9 @@ pub(in crate::win) struct SheetFrame {
     spoken: String,
     /// Whether `result` is Max size's error.
     error: bool,
+    /// The card's second line: what the picture becomes, and where the
+    /// result is saved (S-3).
+    detail: String,
     /// Each More options line as laid out.
     lines: Vec<SheetLine>,
     /// The Quality radio buttons' names, when they are the quality's.
@@ -298,6 +305,7 @@ impl Sheet {
             names,
             bytes,
             facts,
+            saving: o.saving,
             pointer: Pointer::default(),
             focus: None,
             keys: keyboard,
@@ -555,6 +563,7 @@ impl Sheet {
             more_open: self.more_open,
             notes: self.notes.len(),
             card: !self.result_line().0.is_empty(),
+            detail: !self.result_detail().is_empty(),
             scroll: self.scroll,
         }
     }
@@ -956,8 +965,10 @@ impl Sheet {
 
     /// The estimate card's line and the same in words: the result's size,
     /// "About 1.1 MB", or Max size's error; for the other pairs the
-    /// result's size and a rough file size. Empty when there is no size
-    /// to give, and then the card is left out.
+    /// result's size and a rough file size. A pair with no size to give,
+    /// such as a photo, says its picture size instead, as Resize does
+    /// ("Keeps 3000 × 2000"). Empty when there is neither, and then the
+    /// card is left out.
     fn result_line(&self) -> (String, String, bool) {
         if let Some(t) = &self.tune {
             let ts = &t.sheet;
@@ -977,9 +988,51 @@ impl Sheet {
             // there is one: with none to give, the card would come and go.
             None if self.could_estimate() => "Reading the file…".to_owned(),
             None => String::new(),
-            Some(i) => q::result_line(&self.from, &self.to, &self.quality, i),
+            Some(i) => match q::result_line(&self.to, &self.quality, i) {
+                l if l.is_empty() => self.picture_line().unwrap_or_default(),
+                l => l,
+            },
         };
         (line.clone(), line, false)
+    }
+
+    /// What the picture becomes for one read file, "Keeps 3000 × 2000.",
+    /// where it is known.
+    fn picture_words(&self) -> Option<String> {
+        let infos = self.infos.as_deref()?;
+        q::picture_words(&self.from, &self.to, &self.quality, infos)
+    }
+
+    /// The picture words as the card's first line, where the pair has no
+    /// size to give: "Keeps 3000 × 2000".
+    fn picture_line(&self) -> Option<String> {
+        let infos = self.infos.as_deref()?;
+        if !q::result_line(&self.to, &self.quality, infos).is_empty() {
+            return None;
+        }
+        Some(self.picture_words()?.trim_end_matches('.').to_owned())
+    }
+
+    /// The result card's second line, as every dialog has it (S-3): what
+    /// the picture becomes for one file, where it is known, then where
+    /// the result is saved: "Becomes 1280 × 720. Saved next to the
+    /// original." Empty while the card has nothing to stand under, or
+    /// while it holds an error.
+    fn result_detail(&self) -> String {
+        let (line, _, error) = self.result_line();
+        if line.is_empty() || error {
+            return String::new();
+        }
+        let saved = self.saving.line(self.paths.len() > 1);
+        // The first line already says the picture size where it is that.
+        let picture = match self.picture_line() {
+            Some(_) => None,
+            None => self.picture_words(),
+        };
+        match picture {
+            Some(p) => format!("{p} {saved}"),
+            None => saved.to_owned(),
+        }
     }
 
     /// Whether reading the files could give this pair a size to say: an
@@ -1013,7 +1066,7 @@ impl Sheet {
         // A PDF made into another kind of document keeps its text only.
         if self.text_only {
             sub.push_str(crate::model::DETAIL_SEPARATOR);
-            sub.push_str("Text only");
+            sub.push_str("Text and structure");
         }
         (title, sub)
     }
@@ -1051,6 +1104,13 @@ impl Sheet {
         let layout = self.layout(size, now);
         let (title, sub) = self.heads();
         let (result, spoken, error) = self.result_line();
+        let detail = self.result_detail();
+        // Narrator reads the card whole: its size, then its second line.
+        let spoken = if detail.is_empty() {
+            spoken
+        } else {
+            format!("{spoken}. {detail}")
+        };
         let lines = layout
             .lines
             .iter()
@@ -1072,6 +1132,7 @@ impl Sheet {
             result,
             spoken,
             error,
+            detail,
             lines,
             radios,
             list,
@@ -1192,6 +1253,7 @@ impl Surface for Sheet {
             notes: &self.notes,
             result: &f.result,
             error: f.error,
+            detail: &f.detail,
             lines: &f.lines,
             selected: self.selected(),
             radios: &f.radios,
@@ -1298,6 +1360,7 @@ mod tests {
                 notes: vec![],
                 text_only: false,
                 bytes: 0,
+                saving: crate::smaller::Saving::NextToOriginal,
                 facts: None,
             },
             size,
@@ -1389,6 +1452,39 @@ mod tests {
         let s = sheet("mp4", "wmv", false);
         assert!(s.infos.is_none());
         assert_eq!(s.result_line().0, "Reading the file…");
+    }
+
+    #[test]
+    fn a_photo_once_read_has_the_card_with_its_picture_size() {
+        // S-3: every dialog has the result card. A photo has no size to
+        // estimate, so it says its picture size, as Resize does.
+        let mut s = sheet("jpg", "webp", false);
+        let photo = MediaInfo {
+            width: Some(3000),
+            height: Some(2000),
+            ..MediaInfo::default()
+        };
+        with(|cx| {
+            s.probed(
+                cx,
+                Probed {
+                    id: 1,
+                    infos: vec![photo],
+                },
+                |_, _, _| vec![],
+            )
+        });
+        assert_eq!(s.result_line().0, "Keeps 3000 × 2000");
+        assert_eq!(s.result_detail(), "Saved next to the original.");
+        assert!(s.shape().card);
+        let f = s.frame(SIZE, Instant::now());
+        assert!(f.layout.detail.h > 0.0);
+        assert!(
+            f.spoken.contains("Keeps 3000 × 2000")
+                && f.spoken.ends_with(". Saved next to the original."),
+            "{}",
+            f.spoken
+        );
     }
 
     #[test]
@@ -1533,6 +1629,16 @@ mod tests {
             "{spoken}"
         );
         assert!(!error);
+        // The card's second line says where it is saved, as every
+        // dialog's card does (S-3), and Narrator reads both lines.
+        assert_eq!(s.result_detail(), "Saved next to the original.");
+        let f = s.frame(SIZE, Instant::now());
+        assert!(f.layout.detail.h > 0.0);
+        assert!(
+            f.spoken.ends_with(". Saved next to the original."),
+            "{}",
+            f.spoken
+        );
         // Tab: the radios are one stop.
         s.focus = s.index_of(SIZE, SheetControl::Tune(1));
         key(&mut s, VK_TAB);
@@ -1566,7 +1672,12 @@ mod tests {
         let f = s.frame(SIZE, Instant::now());
         assert_eq!(
             f.radios,
-            ["Small", "High", "Best", "Original (no re-encode)"]
+            [
+                "Small",
+                "High",
+                "Best",
+                "Original (copies the video as it is)"
+            ]
         );
         assert_eq!(f.layout.radios.len(), 4);
         assert_eq!(s.selected(), Some(3));
@@ -1580,13 +1691,10 @@ mod tests {
         assert_eq!(s.selected(), Some(3));
         let t = s.tune.as_ref().unwrap();
         assert_eq!(t.sheet.at(), t.sheet.steps() - 1);
-        // A step one under Original, picked under More options, is not a
-        // radio.
+        // Quality is the radios alone: More options has no second Quality
+        // drop-down for video (S-4).
         let steps = SheetControl::Field(TuneField::Steps);
-        assert!(s.more().contains(&steps));
-        let n = s.tune.as_ref().unwrap().sheet.steps();
-        s.pick(steps, n - 2);
-        assert_eq!(s.selected(), None);
+        assert!(!s.more().contains(&steps));
     }
 
     #[test]
@@ -1719,7 +1827,7 @@ mod tests {
         // A PDF becoming another kind of document keeps its text only.
         let mut pdf = sheet("png", "jpg", false);
         pdf.text_only = true;
-        assert_eq!(pdf.heads().1, "clip.png · 0 bytes · Text only");
+        assert_eq!(pdf.heads().1, "clip.png · 0 bytes · Text and structure");
     }
 
     #[test]

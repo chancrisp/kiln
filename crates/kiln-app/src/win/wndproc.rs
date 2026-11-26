@@ -30,6 +30,14 @@ pub(super) fn answer_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
     if let Some(answer) = frame_message(hwnd, msg, wparam, lparam) {
         return answer;
     }
+    // Another Kiln asks which version this is: it needs none of the
+    // window's state, so it is answered even while that is in use.
+    if msg == WM_COPYDATA {
+        // SAFETY: this is a WM_COPYDATA's lparam, read for the message.
+        if let Some(answer) = unsafe { handoff::version_answer(lparam) } {
+            return LRESULT(answer);
+        }
+    }
     let Some(cell) = AppCell::of(hwnd) else {
         // SAFETY: the message's own arguments, handed on unchanged.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -209,6 +217,7 @@ pub(super) fn posted_again(msg: u32, lparam: LPARAM) -> bool {
             | tray::WM_KILN_TRAY
     ) || (msg == WM_COMMAND && lparam.0 == 0)
         || msg == tray::taskbar_created()
+        || msg == tray::taskbar_button_created()
 }
 
 /// The drop target's answer to one drag event: it reaches `App` as a
@@ -466,6 +475,17 @@ pub(super) fn handle(app: &mut App, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         WM_ERASEBKGND => Some(LRESULT(1)),
         // Files from a second launch, such as a drop on the app icon.
         WM_COPYDATA => {
+            // A newer Kiln from another program file asks this one to quit,
+            // as the tray's Quit does: held results are saved first, and a
+            // quit that has to ask or wait does so as it does there. A
+            // Kiln whose state is in use never gets here: Windows' default
+            // answer (0) sends the asker to the tray's Quit command, which
+            // is posted again once the state is free.
+            // SAFETY: this is a WM_COPYDATA's lparam, read for the message.
+            if unsafe { handoff::received_quit(lparam) } {
+                app.tray_command(TrayCommand::Quit);
+                return Some(LRESULT(1));
+            }
             // A notification's link, from a second launch: only this run's
             // notices are acted on.
             // SAFETY: this is a WM_COPYDATA's lparam, read for the message.
@@ -770,7 +790,15 @@ pub(super) fn handle(app: &mut App, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             let raw = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
             // In proportion, as the list scrolls: a precise touchpad sends
             // many small steps of less than a notch.
-            app.dispatch(Input::Scroll(raw as f32 / WHEEL_DELTA as f32));
+            let notches = raw as f32 / WHEEL_DELTA as f32;
+            // Over the side pane's list, with nothing over it, that list
+            // scrolls; anywhere else, what is under it.
+            let at = app.screen_dips(lo(lparam), hi(lparam));
+            if app.over().list_live() && app.on_panel_list(at.0, at.1) {
+                app.panel_scroll(notches);
+                return Some(LRESULT(0));
+            }
+            app.dispatch(Input::Scroll(notches));
             Some(LRESULT(0))
         }
         // The Apps key, Shift+F10 or a right click: the right-click menu.
@@ -993,6 +1021,12 @@ pub(super) fn handle(app: &mut App, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     SetTimer(Some(hwnd), TRAY_TIMER, TRAY_RETRY_MS, None);
                 }
             }
+            Some(LRESULT(0))
+        }
+        // The taskbar button was made again (the window shown after the
+        // tray, or Explorer restarted): the progress it showed is gone.
+        m if m == tray::taskbar_button_created() => {
+            app.taskbar_button_made();
             Some(LRESULT(0))
         }
         WM_TIMER if wparam.0 == STALE_TIMER => {

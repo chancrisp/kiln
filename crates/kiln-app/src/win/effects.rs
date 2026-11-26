@@ -100,6 +100,12 @@ pub(super) enum Effect {
         files: Vec<PathBuf>,
         then: Answer<bool>,
     },
+    /// Move `files`, results Kiln made, to the Recycle Bin. The answer is
+    /// whether every one went.
+    Recycle {
+        files: Vec<PathBuf>,
+        then: Answer<bool>,
+    },
     // Each of these sends messages straight back to the window.
     /// Put text on the clipboard: emptying it tells its last owner, which
     /// may be this window.
@@ -163,6 +169,7 @@ impl Effect {
                 | Effect::OpenDownload { .. }
                 | Effect::OpenReleases
                 | Effect::ShowInFolder { .. }
+                | Effect::Recycle { .. }
         )
     }
 
@@ -197,6 +204,7 @@ impl Effect {
             Effect::OpenDownload { .. } => "open download page",
             Effect::OpenReleases => "open releases page",
             Effect::ShowInFolder { .. } => "show in folder",
+            Effect::Recycle { .. } => "recycle",
             Effect::Clipboard { .. } => "clipboard",
             Effect::Focus => "focus",
             Effect::Show(_) => "show",
@@ -496,6 +504,7 @@ fn perform(effect: Effect, hwnd: HWND, cell: &AppCell) -> Done {
             files,
             then,
         } => answered(then, system::show_in_folder(&folder, &files).is_ok()),
+        Effect::Recycle { files, then } => answered(then, system::recycle(hwnd, &files)),
         Effect::Clipboard { text, then } => answered(then, system::set_clipboard(hwnd, &text)),
         Effect::Tips { tools, dpi, pop } => {
             // Out of `App` while it syncs: the control's notice finds no
@@ -701,7 +710,8 @@ pub(super) mod script {
                 | Effect::RunInConsole { then, .. }
                 | Effect::OpenText { then, .. }
                 | Effect::OpenDownload { then, .. }
-                | Effect::ShowInFolder { then, .. },
+                | Effect::ShowInFolder { then, .. }
+                | Effect::Recycle { then, .. },
                 Reply::Ok(ok),
             ) => answered(then, ok),
             (effect, _) => panic!("the script's answer doesn't fit {}", effect.name()),

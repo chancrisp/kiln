@@ -29,11 +29,13 @@ jobs:
 
       # The backend tests run the real engines. Chocolatey installs the
       # upstream builds, which include the data Pandoc needs in --sandbox
-      # mode. LibreOffice stays off PATH, as a normal install does; Kiln
-      # finds it in Program Files.
+      # mode. FFmpeg is the full build, which has JPEG XL as the FFmpeg that
+      # comes with Kiln does. LibreOffice stays off PATH, as a normal install
+      # does; Kiln finds it in Program Files. Calibre isn't installed: the
+      # pairs that need it are skipped on a runner.
       - name: Install FFmpeg, Pandoc and LibreOffice
         run: |
-          choco install ffmpeg pandoc libreoffice-fresh --no-progress -y
+          choco install ffmpeg-full pandoc libreoffice-fresh --no-progress -y
           "C:\Program Files\Pandoc" | Out-File -FilePath $env:GITHUB_PATH -Append
           ffmpeg -version | Select-Object -First 1
           pandoc --version | Select-Object -First 1

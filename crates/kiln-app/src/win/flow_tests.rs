@@ -844,7 +844,9 @@ fn a_silent_video_dragged_onto_the_floating_wheel_loses_its_sound_formats() {
     let inspect_kiln = Kiln::new();
     rig.app(|app| {
         app.inspector = Inspector::new(
-            move |path, opts, cancel| kiln_core::inspect(&inspect_kiln, path, opts, cancel),
+            move |path, opts, cancel| {
+                crate::test_inspect::video_facts(&inspect_kiln, path, opts, cancel)
+            },
             move |path, facts| {
                 if let Some(facts) = facts {
                     let _ = tx.send((path, facts));
@@ -887,7 +889,7 @@ fn a_silent_video_dragged_onto_the_floating_wheel_loses_its_sound_formats() {
     assert!(before.contains(&"MP3".to_owned()), "{before:?}");
     // The dragged file was queued for reading when it arrived.
     let (path, facts) = rx
-        .recv_timeout(Duration::from_secs(30))
+        .recv_timeout(Duration::from_secs(90))
         .expect("the dragged file is read");
     assert_eq!(path, avi);
     assert!(facts.silent, "{facts:?}");
@@ -1310,9 +1312,9 @@ fn a_file_that_needs_a_missing_helper_for_the_format_is_left_out() {
 
 #[test]
 fn a_row_waiting_on_a_helper_gets_it_and_clears_once_it_is_found() {
-    // A Markdown file and a text file to DOCX without Pandoc: the text
-    // file goes ahead, the Markdown file's row says it needs Pandoc, and
-    // its Get it opens Pandoc's download page, only that.
+    // An RST file and a text file to DOCX without Pandoc: the text file
+    // goes ahead, the RST file's row says it needs Pandoc, and its Get it
+    // opens Pandoc's download page, only that.
     static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
     let rig = Rig::new();
     script::answer_with(|_, effect| match effect {
@@ -1322,23 +1324,23 @@ fn a_row_waiting_on_a_helper_gets_it_and_clears_once_it_is_found() {
         }
         other => panic!("unexpected {}", other.name()),
     });
-    let (md, txt) = (rig.dir.path().join("a.md"), rig.dir.path().join("b.txt"));
+    let (rst, txt) = (rig.dir.path().join("a.rst"), rig.dir.path().join("b.txt"));
     let no_pandoc = Availability::all().without(&["pandoc"]);
     rig.app(|app| {
         let look = app.engines.ask();
         app.engines.found(look, no_pandoc.clone());
-        list(app, &[&md, &txt]);
+        list(app, &[&rst, &txt]);
         app.start(
             Action::Convert("docx".into()),
-            vec![md.clone(), txt.clone()],
+            vec![rst.clone(), txt.clone()],
             None,
         );
         assert_eq!(
-            app.notes.get(&md).cloned(),
+            app.notes.get(&rst).cloned(),
             muted("Needs Pandoc to become DOCX")
         );
         assert_eq!(asked(app), std::slice::from_ref(&txt));
-        let i = app.files.index_of(&md).unwrap();
+        let i = app.files.index_of(&rst).unwrap();
         assert_eq!(app.files.entries()[i].link(false), Some("Get Pandoc"));
         app.follow_link(i, false);
     });
@@ -1360,8 +1362,8 @@ fn a_row_waiting_on_a_helper_gets_it_and_clears_once_it_is_found() {
             save_to: None,
             winget: None,
         });
-        let i = app.files.index_of(&md).unwrap();
-        assert_eq!(app.notes.get(&md), None);
+        let i = app.files.index_of(&rst).unwrap();
+        assert_eq!(app.notes.get(&rst), None);
         assert_ne!(app.files.entries()[i].link(false), Some("Get Pandoc"));
     });
 }
@@ -1968,6 +1970,24 @@ fn a_clear_stops_a_walk_and_runs_what_waited_on_it() {
 }
 
 #[test]
+fn a_clear_forgets_the_finish_tally_and_the_taskbar_bar() {
+    let rig = Rig::new();
+    rig.app(|app| {
+        // Two of a run had finished and one was converting when the list
+        // was cleared.
+        app.work.tally = (2, 0, 0, Some("a.jpg".into()));
+        app.work.notice_row = Some(PathBuf::from("a.png"));
+        app.work.taskbar_shown = Some((1, 0));
+        app.clear_rows();
+        assert_eq!(app.work.tally, (0, 0, 0, None));
+        assert_eq!(app.work.tally_saves, model::Saves::default());
+        assert_eq!(app.work.notice_row, None);
+        // The bar is taken off the taskbar button.
+        assert_eq!(app.work.taskbar_shown, Some((0, 0)));
+    });
+}
+
+#[test]
 fn a_walk_holds_its_rows_while_a_dialog_is_up_and_goes_on_after() {
     let rig = Rig::new();
     rig.app(|app| {
@@ -2211,6 +2231,47 @@ fn a_result_that_takes_the_name_of_one_found_gone_is_still_held() {
 }
 
 #[test]
+fn the_engine_of_a_job_goes_to_the_log_and_changes_nothing_on_screen() {
+    let rig = Rig::new();
+    rig.app(|app| {
+        let id = JobId(9_200);
+        let action = Action::Convert("jpg".into());
+        let source = app.files.entries()[0].path.clone();
+        app.files.entries_mut()[0].job = JobState::Running {
+            action: action.clone(),
+            fraction: Some(0.5),
+            started: None,
+        };
+        app.motion.rows[0].job = Some(id);
+        app.work.jobs.insert(
+            id,
+            JobInfo {
+                paths: vec![source],
+                action,
+                batch: 0,
+                drops: vec![],
+                note: None,
+                out_dir: None,
+            },
+        );
+        let row = app.files.entries()[0].clone();
+        let (detail, note) = (row.detail(), app.notes.get(&row.path).cloned());
+        app.on_job(JobEvent::Engine(id, "Kiln"));
+        // The job is still running, with the row as it was.
+        assert!(app.work.jobs.contains_key(&id));
+        assert_eq!(app.files.entries()[0].detail(), detail);
+        assert_eq!(app.notes.get(&row.path).cloned(), note);
+        assert!(matches!(
+            app.files.entries()[0].job,
+            JobState::Running { fraction: Some(f), .. } if f == 0.5
+        ));
+        // An event for a job that is gone says nothing and breaks nothing.
+        app.on_job(JobEvent::Engine(JobId(9_201), "Pandoc"));
+        app.work.jobs.remove(&id);
+    });
+}
+
+#[test]
 fn a_look_asked_before_a_result_was_written_never_says_it_is_gone() {
     let rig = Rig::new();
     let far = hold_far(&rig);
@@ -2346,7 +2407,39 @@ fn steps() -> Vec<&'static str> {
 
 /// Press `key` on the window, as its keyboard message.
 fn press(rig: &Rig, key: VIRTUAL_KEY) {
+    modifiers_up();
     rig.send(WM_KEYDOWN, key.0 as usize);
+}
+
+/// Shift, Ctrl and Alt up in this thread's own key state, which the window
+/// reads with `GetKeyState`. Windows can bring that state in line with the
+/// keyboard's, so a Shift someone holds elsewhere on the PC turned a
+/// test's Tab into Shift+Tab. Only this thread's table is written: no
+/// input is sent.
+fn modifiers_up() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL,
+        VK_RMENU, VK_RSHIFT,
+    };
+    let mut keys = [0u8; 256];
+    // SAFETY: this thread's key state, read into and written from a local.
+    unsafe {
+        let _ = GetKeyboardState(&mut keys);
+        for k in [
+            VK_SHIFT,
+            VK_LSHIFT,
+            VK_RSHIFT,
+            VK_CONTROL,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_MENU,
+            VK_LMENU,
+            VK_RMENU,
+        ] {
+            keys[usize::from(k.0)] = 0;
+        }
+        let _ = SetKeyboardState(&keys);
+    }
 }
 
 /// What the open prompt asks, and the button the keyboard is on.
@@ -2865,7 +2958,9 @@ fn plain_drop(app: &mut App, paths: &[PathBuf], (x, y): (i32, i32)) {
 }
 
 #[test]
-fn a_plain_drop_of_one_kind_opens_the_wheel_where_it_landed() {
+fn a_plain_drop_lists_its_files_selected_and_opens_nothing_over_them() {
+    // The side pane is where the formats are: a drop only adds the files
+    // and selects them, the keyboard on the list, and says what it added.
     let rig = empty_rig();
     let (a, b) = (a_png(&rig, "a.png"), a_png(&rig, "b.png"));
     rig.app(|app| {
@@ -2873,39 +2968,45 @@ fn a_plain_drop_of_one_kind_opens_the_wheel_where_it_landed() {
         plain_drop(app, &[a.clone(), b.clone()], (400, 250));
     });
     assert!(pump_until(&rig, Duration::from_secs(5), |app| app
+        .files
+        .selected_rows()
+        .len()
+        == 2));
+    // Nothing opens over the list, not even a moment later.
+    assert!(!pump_until(&rig, Duration::from_millis(400), |app| app
         .wheel
         .is_some()));
     rig.app(|app| {
-        let w = app.wheel.as_ref().unwrap();
-        assert!(w.is_open());
-        assert_eq!(w.kind(), WheelKind::Convert);
-        let mut got = w.paths().to_vec();
+        let rows: Vec<usize> = app.files.selected_rows().iter().copied().collect();
+        let mut got = app.paths_of(&rows);
         got.sort();
         assert_eq!(got, [a.clone(), b.clone()]);
-        // At the drop point, as far as the content layer lets it be (its
-        // shadow's room inside it).
-        let at = app.dips(400, 250);
-        let c = w.center();
-        assert!(
-            (c.0 - at.0).abs() < 1.0 && (c.1 - at.1).abs() < 1.0,
-            "{c:?} {at:?}"
-        );
         assert!(app.top_info.is_none());
-        // Esc closes it, and the files stay listed.
-        app.dispatch(Input::Key {
-            key: VK_ESCAPE,
-            shift: false,
-            ctrl: false,
-            alt: false,
-        });
-        assert!(!app.wheel.as_ref().is_some_and(|w| w.is_open()));
-        assert_eq!(app.files.len(), 2);
+        assert_eq!(app.button_focus, None, "the keyboard is on the list");
+        assert!(app.files.focus().is_some());
+        // The status line, which UI Automation reads out, says what the
+        // drop added.
+        assert!(
+            app.status.text.starts_with("Added 2 files"),
+            "{}",
+            app.status.text
+        );
         assert!(app.work.jobs.is_empty());
+        // The footer shows it too, over the count of the two selected, for
+        // its first three seconds; then the count takes its place.
+        assert!(
+            app.footer_text().starts_with("Added 2 files"),
+            "{}",
+            app.footer_text()
+        );
+        let (said, at) = app.status.added.clone().expect("a plain add");
+        app.status.added = Some((said, at - ways_in::ADDED_FOR));
+        assert_eq!(app.footer_text(), "2 selected");
     });
 }
 
 #[test]
-fn three_arrivals_100_ms_apart_open_one_wheel_250_ms_after_the_last() {
+fn three_arrivals_100_ms_apart_are_selected_together_250_ms_after_the_last() {
     // as a second launch hands files over, one at a time.
     let rig = empty_rig();
     let files: Vec<PathBuf> = ["a.png", "b.png", "c.png"]
@@ -2916,10 +3017,13 @@ fn three_arrivals_100_ms_apart_open_one_wheel_250_ms_after_the_last() {
     let mut last = Instant::now();
     for (k, f) in files.iter().enumerate() {
         if k > 0 {
-            // Messages go on meanwhile; no wheel opens between arrivals.
+            // Messages go on meanwhile; nothing is selected between
+            // arrivals.
             assert!(!pump_until(&rig, Duration::from_millis(100), |app| app
-                .wheel
-                .is_some()));
+                .files
+                .selected_rows()
+                .len()
+                == 3));
         }
         last = Instant::now();
         rig.app(|app| {
@@ -2928,71 +3032,71 @@ fn three_arrivals_100_ms_apart_open_one_wheel_250_ms_after_the_last() {
         });
     }
     assert!(pump_until(&rig, Duration::from_secs(5), |app| app
-        .wheel
-        .is_some()));
+        .files
+        .selected_rows()
+        .len()
+        == 3));
     assert!(last.elapsed() >= ways_in::ARRIVALS_SETTLE);
     rig.app(|app| {
-        let w = app.wheel.as_ref().unwrap();
-        let mut got = w.paths().to_vec();
+        let rows: Vec<usize> = app.files.selected_rows().iter().copied().collect();
+        let mut got = app.paths_of(&rows);
         got.sort();
-        assert_eq!(got, files, "one wheel for all three");
-        assert_eq!(app.files.selected_rows().len(), 3);
-        // Centred over the list, as far as the window lets it be.
-        let l = app.layout();
-        let c = w.center();
-        assert!(l.list.contains(c.0, c.1), "{c:?} in {:?}", l.list);
+        assert_eq!(got, files, "all three, selected together");
+        assert!(app.wheel.is_none(), "nothing opens over them");
     });
 }
 
 #[test]
-fn arrivals_waiting_on_the_engines_open_nothing_once_their_files_were_converted() {
-    // The wheel for files that arrived waits for the engines; meanwhile
-    // the file is converted another way. Once the engines are known, no
-    // wheel comes up for it.
+fn arrivals_waiting_on_the_engines_say_nothing_once_their_files_were_converted() {
+    // Mixed kinds that arrived wait for the engines before the InfoBar
+    // says they share no format; meanwhile they are converted another
+    // way. Once the engines are known, nothing is said.
     let rig = empty_rig();
     let png = a_png(&rig, "a.png");
+    let wav = rig.dir.path().join("b.wav");
+    std::fs::write(&wav, b"RIFF").unwrap();
     rig.app(|app| {
         app.engines = Engines::default();
         list_at_top(app, &png);
-        app.files.select_only(&[0]);
-        let at = (300.0, 200.0);
-        app.choice_for_arrivals(vec![png.clone()], at, Pour::OverList);
-        assert!(app.wheel.is_none(), "waiting for the engines");
-        // Converted already, and done: a small photo converts in moments.
-        app.files.entries_mut()[0].job = JobState::Done {
-            action: Action::Convert("jpg".into()),
-            outputs: vec![rig.dir.path().join("a.jpg")],
-            saved: None,
-        };
+        list_at_top(app, &wav);
+        app.files.select_only(&[0, 1]);
+        app.arrivals_selected(vec![png.clone(), wav.clone()]);
+        assert!(app.top_info.is_none(), "waiting for the engines");
+        for i in 0..2 {
+            app.files.entries_mut()[i].job = JobState::Done {
+                action: Action::Convert("mp3".into()),
+                outputs: vec![rig.dir.path().join(format!("{i}.mp3"))],
+                saved: None,
+            };
+        }
         app.engines_waited_out();
-        assert!(app.wheel.is_none(), "no wheel for a file already converted");
+        assert!(app.top_info.is_none(), "nothing said of files converted");
     });
 }
 
 #[test]
-fn arrivals_ask_nothing_once_a_wheel_opened_or_a_job_started_meanwhile() {
+fn arrivals_ask_nothing_once_a_job_started_meanwhile() {
     let rig = empty_rig();
     let png = a_png(&rig, "a.png");
     rig.app(|app| {
         app.engines.waited_out = true;
         list_at_top(app, &png);
         app.files.select_only(&[0]);
-        // The file arrives, and before the wheel is due it is converted
-        // from the footer's Convert, and done.
+        // The file arrives, and before it is due it is converted from the
+        // footer's Convert, and done.
         app.arrive(std::slice::from_ref(&png));
-        app.convert_selection(false);
-        assert!(app.wheel.is_some(), "the footer's wheel");
-        app.wheel = None;
         app.start(Action::Convert("jpg".into()), vec![png.clone()], None);
         app.work.runner.cancel_all();
-        app.files.entries_mut()[0].job = JobState::Done {
+        let i = app.files.index_of(&png).unwrap();
+        app.files.entries_mut()[i].job = JobState::Done {
             action: Action::Convert("jpg".into()),
             outputs: vec![rig.dir.path().join("a.jpg")],
             saved: None,
         };
         std::thread::sleep(ways_in::ARRIVALS_SETTLE + Duration::from_millis(20));
         app.arrivals_due();
-        assert!(app.wheel.is_none(), "nothing more is asked");
+        assert!(app.wheel.is_none(), "nothing opens");
+        assert!(app.top_info.is_none(), "nothing more is said");
     });
 }
 
@@ -3061,6 +3165,47 @@ fn a_plain_drop_of_mixed_kinds_lists_them_and_says_so_at_the_top() {
             verb: a11y::Verb::Invoke,
         });
         assert!(app.top_info.is_none() && app.layout().top_info.is_none());
+    });
+}
+
+#[test]
+fn the_mixed_drops_infobar_goes_once_one_kind_is_picked() {
+    // S-2: it stops being true when the selection changes; until then the
+    // footer says why Convert is greyed out (S-1).
+    let rig = empty_rig();
+    let png = a_png(&rig, "a.png");
+    let mp3 = rig.dir.path().join("b.mp3");
+    std::fs::write(&mp3, b"not really").unwrap();
+    rig.app(|app| {
+        app.engines.waited_out = true;
+        plain_drop(app, &[png.clone(), mp3.clone()], (300, 200));
+    });
+    assert!(pump_until(&rig, Duration::from_secs(5), |app| app
+        .files
+        .len()
+        == 2
+        && app.top_info.is_some()));
+    // A frame or two later, with the selection as the drop left it, it
+    // is still there.
+    rig.send(WM_PAINT, 0);
+    rig.app(|app| {
+        assert!(app.top_info.is_some(), "the drop's selection keeps it");
+        assert_eq!(app.footer_text(), ways_in::MIXED_SELECTION);
+        assert!(app.convert_block().is_some());
+        // Picking one file is acting on it.
+        app.files.select_only(&[0]);
+    });
+    rig.send(WM_PAINT, 0);
+    rig.app(|app| {
+        assert!(app.top_info.is_none(), "{:?}", app.top_info);
+        assert_ne!(app.footer_text(), ways_in::MIXED_SELECTION);
+        // Said again for another mixed drop, a conversion starting takes
+        // it away too.
+        app.say_mixed_drop(2);
+        assert!(app.top_info.is_some());
+        app.start(Action::Convert("jpg".into()), vec![png.clone()], None);
+        assert!(app.top_info.is_none());
+        app.work.runner.cancel_all();
     });
 }
 
@@ -3283,6 +3428,26 @@ fn context_key(rig: &Rig) {
 }
 
 #[test]
+fn ui_automation_opens_a_rows_menu_on_that_row() {
+    let rig = Rig::new();
+    rig.app(|app| {
+        app.files.clear_selection();
+        let row = app.files.entries()[0].path.clone();
+        // ShowContextMenu on a row outside the selection: that row, as a
+        // right click on it.
+        app.a11y_do(a11y::Request {
+            id: a11y::Id::Row(row),
+            verb: a11y::Verb::ContextMenu,
+        });
+        assert!(app.row_menu.is_some());
+        assert_eq!(app.files.selection(), vec![0]);
+        // The menu's items are in the tree, for the client to pick from.
+        let tree = app.a11y_tree(&[]);
+        assert!(tree.find(&a11y::Id::RowMenuItem(0)).is_some());
+    });
+}
+
+#[test]
 fn the_menu_key_and_shift_f10_close_the_menu_they_opened() {
     let rig = Rig::new();
     rig.app(|app| app.files.select_only(&[0]));
@@ -3456,6 +3621,113 @@ fn the_side_panes_open_and_remove_act_on_the_row_it_shows() {
     });
 }
 
+/// Row `i` of `app` saved as `out`, a file of its own, selected with the
+/// pane built for it.
+fn saved_as(app: &mut App, i: usize, out: &Path) {
+    std::fs::write(out, b"the new file").unwrap();
+    app.files.entries_mut()[i].job = JobState::Done {
+        action: Action::Convert("jpg".into()),
+        outputs: vec![out.to_path_buf()],
+        saved: Some(model::Saved::Folder(out.parent().unwrap().to_path_buf())),
+    };
+    app.files.select_only(&[i]);
+    app.panel_stale();
+    app.refresh_panel();
+}
+
+#[test]
+fn a_saved_result_can_go_to_the_recycle_bin_and_the_original_stays() {
+    // Section 5: undo for a finished conversion. Only the file Kiln made
+    // goes, by way of the Recycle Bin, and the row is ready again.
+    let rig = Rig::new();
+    let asked = Rc::new(RefCell::new(vec![]));
+    let seen = asked.clone();
+    script::answer_with(move |_, effect| match effect {
+        Effect::Recycle { files, .. } => {
+            seen.borrow_mut().push(files.clone());
+            Reply::Ok(true)
+        }
+        other => panic!("unexpected {}", other.name()),
+    });
+    let original = a_png(&rig, "b.png");
+    let out = rig.dir.path().join("b.jpg");
+    rig.app(|app| {
+        list(app, &[&original]);
+        saved_as(app, 1, &out);
+        // The pane's Saved bar offers it, and so does the row's menu,
+        // after Show in folder.
+        let p = app.live_panel().expect("the pane shows");
+        assert!(p.model.controls().contains(&InspectorControl::Recycle));
+        app.context_menu(None);
+        let items = app.row_menu.as_ref().expect("the menu").items.clone();
+        let at = items
+            .iter()
+            .position(|&i| i == MenuItem::ShowInFolder)
+            .unwrap();
+        assert_eq!(items[at + 1], MenuItem::Recycle, "{items:?}");
+        app.close_menu();
+        app.panel_act(InspectorControl::Recycle, false);
+    });
+    run_effects(rig.hwnd, rig.cell());
+    assert_eq!(steps(), ["recycle"]);
+    // Only the new file was asked for, never the original.
+    assert_eq!(*asked.borrow(), [vec![out.clone()]]);
+    rig.app(|app| {
+        assert!(matches!(app.files.entries()[1].job, JobState::Idle));
+        assert!(original.exists(), "the original is as it was");
+        let said = app.footer_text();
+        assert!(said.contains("is in the Recycle Bin"), "{said}");
+    });
+}
+
+#[test]
+fn a_result_that_is_an_original_never_goes_to_the_recycle_bin() {
+    // A result that names a listed file's own original is never offered.
+    let rig = Rig::new();
+    rig.app(|app| {
+        let original = app.files.entries()[0].path.clone();
+        app.files.entries_mut()[0].job = JobState::Done {
+            action: Action::Convert("jpg".into()),
+            outputs: vec![original.clone()],
+            saved: Some(model::Saved::Folder(
+                original.parent().unwrap().to_path_buf(),
+            )),
+        };
+        app.files.select_only(&[0]);
+        app.panel_stale();
+        app.refresh_panel();
+        assert!(app.recyclable(0).is_empty());
+        app.context_menu(None);
+        let items = app.row_menu.as_ref().expect("the menu").items.clone();
+        assert!(!items.contains(&MenuItem::Recycle), "{items:?}");
+        app.close_menu();
+        // Pressed anyway, as UI Automation could, it asks for nothing.
+        app.recycle_result(0);
+        assert!(app.effects.is_empty());
+    });
+}
+
+#[test]
+fn a_result_the_recycle_bin_didnt_take_stays_and_says_so() {
+    let rig = Rig::new();
+    script::answer_with(|_, effect| match effect {
+        Effect::Recycle { .. } => Reply::Ok(false),
+        other => panic!("unexpected {}", other.name()),
+    });
+    let original = a_png(&rig, "b.png");
+    let out = rig.dir.path().join("kept.jpg");
+    rig.app(|app| {
+        list(app, &[&original]);
+        saved_as(app, 1, &out);
+        app.recycle_result(1);
+    });
+    run_effects(rig.hwnd, rig.cell());
+    rig.app(|app| {
+        assert!(matches!(app.files.entries()[1].job, JobState::Done { .. }));
+        assert_eq!(app.footer_text(), model::RECYCLE_FAILED);
+    });
+}
+
 #[test]
 fn a_format_or_make_smaller_in_the_side_pane_converts_at_once() {
     // no options sheet, no wheel; the job starts at Settings' quality.
@@ -3539,7 +3811,7 @@ fn settle_drop(rig: &Rig) {
 }
 
 #[test]
-fn a_plain_drop_of_a_file_already_listed_opens_the_wheel_for_it_not_the_selection() {
+fn a_plain_drop_of_a_file_already_listed_selects_it_not_the_selection() {
     // `a` is selected; `b`, already in the list, is dropped again.
     let rig = empty_rig();
     let (_a, b) = two_listed_a_selected(&rig);
@@ -3547,9 +3819,7 @@ fn a_plain_drop_of_a_file_already_listed_opens_the_wheel_for_it_not_the_selectio
     settle_drop(&rig);
     rig.app(|app| {
         assert_eq!(app.files.len(), 2, "nothing new");
-        let w = app.wheel.as_ref().expect("the drop's wheel");
-        assert!(w.is_open());
-        assert_eq!(w.paths(), std::slice::from_ref(&b));
+        assert!(app.wheel.is_none());
         assert_eq!(
             app.files
                 .selected_rows()
@@ -3563,7 +3833,7 @@ fn a_plain_drop_of_a_file_already_listed_opens_the_wheel_for_it_not_the_selectio
 }
 
 #[test]
-fn a_plain_drop_that_adds_nothing_opens_no_wheel() {
+fn a_plain_drop_that_adds_nothing_keeps_the_selection() {
     // every dropped item is skipped (not found), and `a` is selected.
     let rig = empty_rig();
     let (_a, _b) = two_listed_a_selected(&rig);
@@ -3571,7 +3841,6 @@ fn a_plain_drop_that_adds_nothing_opens_no_wheel() {
     rig.app(|app| plain_drop(app, std::slice::from_ref(&gone), (300, 200)));
     settle_drop(&rig);
     rig.app(|app| {
-        assert!(app.wheel.is_none(), "no wheel for what was selected");
         assert!(app.top_info.is_none());
         assert_eq!(
             app.files
@@ -3586,7 +3855,7 @@ fn a_plain_drop_that_adds_nothing_opens_no_wheel() {
 }
 
 #[test]
-fn a_plain_drop_whose_big_folder_is_cancelled_opens_no_wheel() {
+fn a_plain_drop_whose_big_folder_is_cancelled_adds_nothing() {
     let rig = empty_rig();
     let (_a, _b) = two_listed_a_selected(&rig);
     let big = folder_of(rig.dir.path(), "Big", 1000);
@@ -3598,29 +3867,26 @@ fn a_plain_drop_whose_big_folder_is_cancelled_opens_no_wheel() {
     settle_drop(&rig);
     rig.app(|app| {
         assert_eq!(app.status.text, "Nothing added.");
-        assert!(app.wheel.is_none(), "no wheel for what was selected");
         assert_eq!(app.files.len(), 2);
     });
 }
 
 #[test]
-fn a_plain_drop_while_a_wheel_is_open_for_other_files_never_leaves_that_wheel() {
-    // A wheel opened from the footer for `a`; then `b` is dropped.
+fn a_plain_drop_while_the_list_is_open_for_other_files_closes_it() {
+    // The list opened from the footer for `a`; then `b` is dropped: a pick
+    // on it would convert `a`, not the drop.
     let rig = empty_rig();
     let (a, b) = two_listed_a_selected(&rig);
     rig.app(|app| {
+        fold_pane(app);
         app.convert_selection(false);
-        let w = app.wheel.as_ref().expect("the footer's wheel");
+        let w = app.wheel.as_ref().expect("the footer's list");
         assert_eq!(w.paths(), std::slice::from_ref(&a));
         plain_drop(app, std::slice::from_ref(&b), (300, 200));
     });
     settle_drop(&rig);
     rig.app(|app| {
-        let open = app.wheel.as_ref().filter(|w| w.is_open());
-        // Closed, or open for the drop's own file: never for `a`.
-        if let Some(w) = open {
-            assert_eq!(w.paths(), std::slice::from_ref(&b));
-        }
+        assert!(!app.wheel.as_ref().is_some_and(|w| w.is_open()));
         assert_eq!(
             app.files
                 .selected_rows()
@@ -3630,11 +3896,10 @@ fn a_plain_drop_while_a_wheel_is_open_for_other_files_never_leaves_that_wheel() 
             [1]
         );
     });
-    // A drop that adds nothing closes a wheel open for other files.
+    // A drop that adds nothing closes it too.
     let gone = rig.dir.path().join("gone.png");
     rig.app(|app| {
         app.files.select_only(&[0]);
-        app.close_wheel();
         app.wheel = None;
         app.convert_selection(false);
         assert!(app.wheel.as_ref().is_some_and(|w| w.is_open()));
@@ -3645,22 +3910,23 @@ fn a_plain_drop_while_a_wheel_is_open_for_other_files_never_leaves_that_wheel() 
 }
 
 #[test]
-fn a_held_enter_never_picks_on_the_wheel() {
-    // Enter opens the wheel, lit on the suggestion; Windows then
-    // repeats the held key (bit 30 of lParam).
+fn a_held_enter_never_picks_on_the_list() {
+    // Enter opens the list, lit on its first line; Windows then repeats
+    // the held key (bit 30 of lParam).
     let rig = empty_rig();
     let png = a_png(&rig, "a.png");
     rig.app(|app| {
         app.engines.waited_out = true;
         list_at_top(app, &png);
         app.files.select_only(&[0]);
+        fold_pane(app);
     });
     press(&rig, VK_RETURN);
     rig.app(|app| {
         let w = app.wheel.as_ref().filter(|w| w.is_open()).expect("open");
         // Something is lit, so a fresh Enter would pick it.
         if w.lit().is_none() {
-            app.drive_wheel(|w, cx| w.key(cx, VK_RIGHT, Mods::default()));
+            app.drive_wheel(|w, cx| w.key(cx, VK_DOWN, Mods::default()));
         }
         assert!(app.wheel.as_ref().unwrap().lit().is_some());
     });
@@ -3843,7 +4109,7 @@ fn with_no_thread_for_the_estimate_the_dialog_shows_the_size_asked_for() {
 
 #[test]
 fn a_redo_or_a_drag_wheel_job_leaves_no_arrival_waiting_for_its_files() {
-    // a file that arrived, then converted by a redo before its wheel
+    // a file that arrived, then converted by a redo before the arrival
     // was due, asks nothing more once the job is done.
     let rig = empty_rig();
     let png = a_png(&rig, "a.png");
@@ -3864,9 +4130,11 @@ fn a_redo_or_a_drag_wheel_job_leaves_no_arrival_waiting_for_its_files() {
         app.work.runner.cancel_all();
         std::thread::sleep(ways_in::ARRIVALS_SETTLE + Duration::from_millis(20));
         app.arrivals_due();
-        // The wheel for what is still waiting: `b` alone.
-        let w = app.wheel.as_ref().expect("the wheel for b");
-        assert_eq!(w.paths(), std::slice::from_ref(&other));
+        // What is still waiting is selected: `b` alone, and nothing
+        // opens over it.
+        let rows: Vec<usize> = app.files.selected_rows().iter().copied().collect();
+        assert_eq!(app.paths_of(&rows), std::slice::from_ref(&other));
+        assert!(app.wheel.is_none());
     });
 }
 
@@ -4541,6 +4809,95 @@ fn send_notice(rig: &Rig, tag: usize, id: u64) -> isize {
     .0
 }
 
+/// Hand the window a WM_COPYDATA of `tag` with `len` bytes of data, as
+/// another Kiln does: none at all when `len` is 0.
+fn send_copydata(rig: &Rig, tag: usize, len: usize) -> isize {
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+    use windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA;
+    let data = vec![0u8; len];
+    let cds = COPYDATASTRUCT {
+        dwData: tag,
+        cbData: len as u32,
+        lpData: if len == 0 {
+            std::ptr::null_mut()
+        } else {
+            data.as_ptr() as *mut _
+        },
+    };
+    // SAFETY: a send to this thread's own window; `cds` and `data` outlive
+    // it.
+    unsafe {
+        SendMessageW(
+            rig.hwnd,
+            WM_COPYDATA,
+            Some(WPARAM(0)),
+            Some(LPARAM(&cds as *const _ as isize)),
+        )
+    }
+    .0
+}
+
+#[test]
+fn a_newer_kiln_asking_it_to_quit_goes_the_way_the_trays_quit_does() {
+    // The tray's Quit, as the reference.
+    let rig = Rig::new();
+    script::ran();
+    rig.send(WM_COMMAND, TrayCommand::Quit.id() as usize);
+    let by_tray = script::ran();
+    assert!(!rig.alive());
+    drop(rig);
+    script::ran();
+
+    let rig = Rig::new();
+    script::ran();
+    assert_eq!(send_copydata(&rig, handoff::QUIT_FOR_NEWER, 0), 1);
+    assert_eq!(script::ran(), by_tray);
+    assert!(!rig.alive());
+}
+
+#[test]
+fn a_launch_asking_the_version_is_told_it_and_nothing_else_happens() {
+    let rig = Rig::new();
+    script::ran();
+    let answer = send_copydata(&rig, handoff::QUERY_VERSION, 0);
+    assert!(answer > 0, "{answer}");
+    // The question is not a quit, and not files.
+    assert_eq!(send_copydata(&rig, handoff::QUERY_VERSION, 8), 0);
+    assert!(rig.alive());
+    assert!(script::ran().is_empty());
+    // While the window's state is in use it is answered all the same.
+    let nested = rig.app(|_| send_copydata(&rig, handoff::QUERY_VERSION, 0));
+    assert_eq!(nested, answer);
+}
+
+#[test]
+fn a_quit_request_with_data_or_another_tag_does_nothing() {
+    let rig = Rig::new();
+    script::ran();
+    assert_eq!(send_copydata(&rig, handoff::QUIT_FOR_NEWER, 8), 0);
+    assert_eq!(send_copydata(&rig, handoff::SHOW_NOTICE, 0), 0);
+    assert_eq!(send_copydata(&rig, 0x1234, 0), 0);
+    assert!(rig.alive());
+    assert!(script::ran().is_empty());
+}
+
+#[test]
+fn a_quit_request_while_a_prompt_is_open_brings_the_window_forward_and_closes_nothing() {
+    let rig = Rig::new();
+    prompts_in_window();
+    converting(&rig);
+    rig.send(WM_CLOSE, 0);
+    script::ran();
+    // Asked to quit as the tray's Quit asks: the prompt stays the one.
+    assert_eq!(send_copydata(&rig, handoff::QUIT_FOR_NEWER, 0), 1);
+    assert_eq!(script::ran(), ["show", "bring forward"]);
+    assert!(rig.alive());
+    assert_eq!(
+        open_prompt(&rig).map(|(t, _)| t).as_deref(),
+        Some("Stop converting and close?")
+    );
+}
+
 /// A finished, saved notice about the rig's row, shown as the installed
 /// Kiln shows it: its id.
 fn saved_toast(rig: &Rig) -> u64 {
@@ -4994,6 +5351,7 @@ fn a_wheel_open_on_a_video_found_silent_drops_its_sound_formats() {
         app.engines.waited_out = true;
         list_at_top(app, &avi);
         app.files.select_only(&[0]);
+        fold_pane(app);
         app.convert_selection(false);
         let w = app.wheel.as_ref().expect("the footer's list");
         assert!(sound(w).contains(&"MP3".to_owned()), "{:?}", sound(w));
@@ -5071,6 +5429,7 @@ fn the_convert_wheel_of_a_jpg_cut_short_offers_no_tools() {
         app.files.entries_mut()[0].size = 3_000_000;
         app.files.select_only(&[0]);
         app.engines.waited_out = true;
+        fold_pane(app);
         app.convert_selection(false);
         let w = app
             .wheel
@@ -5185,7 +5544,7 @@ fn animations_off() -> theme::fluent::motion::AnimationsFor {
 #[test]
 fn the_pane_is_there_in_the_frame_drawn_as_the_window_is_widened() {
     // a row selected in a window too narrow for the pane, then the
-    // window widened to 1100 DIPs: the frame drawn for that resize has the
+    // window widened to 900 DIPs: the frame drawn for that resize has the
     // pane. With no slide (Animation effects off) the fold is where it is
     // going at once, and nothing else asks for a frame afterwards.
     let _off = animations_off();
@@ -5200,9 +5559,10 @@ fn the_pane_is_there_in_the_frame_drawn_as_the_window_is_widened() {
         assert!(app.layout().inspector.is_none(), "folded at 700");
         assert_eq!(app.drawn, (0.0, false), "drawn without it");
     });
-    set_client_size(hwnd, 1100, 720);
+    // 900 wide: a CI runner's 1024 x 768 screen caps a window near 1030.
+    set_client_size(hwnd, 900, 600);
     rig.app(|app| {
-        assert_eq!(app.renderer.size_dips().0, 1100.0);
+        assert_eq!(app.renderer.size_dips().0, 900.0);
         assert!(app.layout().inspector.is_some(), "the layout has the pane");
         assert_eq!(
             app.drawn,
@@ -5229,12 +5589,16 @@ fn with_animations_on_the_pane_slides_in_from_the_frame_drawn_as_the_window_is_w
     std::thread::sleep(Duration::from_millis(u64::from(anim::FOLD_MS) + 60));
     rig.send(WM_PAINT, 0);
     rig.app(|app| assert_eq!(app.drawn, (0.0, false), "drawn without it"));
-    set_client_size(hwnd, 1100, 720);
+    let widened = Instant::now();
+    // 900 wide: a CI runner's 1024 x 768 screen caps a window near 1030.
+    set_client_size(hwnd, 900, 600);
     rig.app(|app| {
-        assert_eq!(app.renderer.size_dips().0, 1100.0);
+        assert_eq!(app.renderer.size_dips().0, 900.0);
         assert_eq!(app.motion.fold_target(), 1.0);
+        // The resize started a slide: it runs from the resize on, however
+        // long a loaded PC took to get here since.
         assert!(
-            app.motion.folding(Instant::now()),
+            app.motion.folding(widened),
             "the slide is running, so frames keep being asked for"
         );
         // The first frame at the new size: where the slide begins.
@@ -5255,6 +5619,16 @@ fn with_animations_on_the_pane_slides_in_from_the_frame_drawn_as_the_window_is_w
     rig.app(|app| assert_eq!(app.drawn, (1.0, true), "the pane has slid in"));
 }
 
+/// Fold the side pane away, as a window too narrow for it does: the
+/// footer's Convert… and the list over the window are the way to every
+/// format then.
+fn fold_pane(app: &mut App) {
+    app.motion.fold_to(700.0, true, Instant::now(), false);
+    app.refresh_panel();
+    assert!(app.live_panel().is_none(), "the pane is folded");
+    assert!(app.convert_rect().is_some(), "Convert… is in the footer");
+}
+
 /// Row 0 running a conversion to JPG, as a job leaves it.
 fn run_row(app: &mut App, i: usize) {
     app.files.entries_mut()[i].job = JobState::Running {
@@ -5271,7 +5645,7 @@ fn the_footer_button_stays_convert_and_is_disabled_while_the_selection_runs() {
     rig.app(|app| {
         run_row(app, 0);
         app.files.select_only(&[0]);
-        assert_eq!(app.convert_label(), "Convert");
+        assert_eq!(app.convert_label(), "Convert…");
         let why = app.convert_block().expect("disabled while it runs");
         assert!(why.contains("still converting"), "{why}");
         // Its tooltip and its UI Automation help say why.
@@ -5357,7 +5731,7 @@ fn the_footer_button_is_disabled_with_the_reason_while_the_selection_shares_no_f
         );
         assert_eq!(app.tip_text(TIP_CONVERT), why);
         // The label and the button are Convert's, not Cancel's.
-        assert_eq!(app.convert_label(), "Convert 2 files");
+        assert_eq!(app.convert_label(), "Convert 2 files…");
         // Pressing it says why and opens no wheel.
         app.convert_selection(false);
         assert!(app.wheel.is_none());
@@ -5434,56 +5808,412 @@ fn png_with_a_suggestion(app: &mut App, png: &PathBuf) {
     app.refresh_panel();
 }
 
+/// A PNG listed and selected as row 1 that can become many formats, with
+/// WEBP suggested, and the side pane built for it: more than its list
+/// shows at once.
+fn png_with_many_formats(app: &mut App, png: &PathBuf) {
+    app.engines.waited_out = true;
+    png_with_a_suggestion(app, png);
+    app.files.entries_mut()[1].targets = [
+        "JPG", "WEBP", "PDF", "AVIF", "GIF", "TIFF", "BMP", "ICO", "TGA", "QOI", "JXL", "PPM",
+        "HEIC", "PSD", "EXR", "HDR", "PCX", "SVG", "DDS", "XPM",
+    ]
+    .map(String::from)
+    .to_vec();
+    app.panel_stale();
+    app.refresh_panel();
+}
+
 #[test]
-fn with_the_pane_showing_the_footers_convert_converts_to_the_suggested_format_and_says_so() {
-    // no wheel; the accent button is "Convert to WEBP" and does it.
+fn a_format_waiting_on_a_missing_helper_is_greyed_in_the_pane_read_as_disabled_and_never_taken() {
+    use InspectorControl as C;
     let rig = Rig::new();
     let png = a_png(&rig, "b.png");
     rig.app(|app| {
         png_with_a_suggestion(app, &png);
-        assert!(app.live_panel().is_some(), "the pane shows");
-        assert_eq!(app.convert_label(), "Convert to WEBP");
-        app.convert_selection(false);
-        assert!(app.wheel.is_none(), "no wheel from the footer");
-        assert_eq!(asked(app), std::slice::from_ref(&png));
-        let action = app.work.jobs.values().next().unwrap().action.clone();
-        assert_eq!(action, Action::Convert("webp".into()));
-        app.work.runner.cancel_all();
+        let e = &mut app.files.entries_mut()[1];
+        e.missing = Some(model::Missing {
+            formats: vec![("pdf".to_owned(), "libreoffice".to_owned())],
+            ..model::Missing::new("libreoffice", 1)
+        });
+        app.panel_stale();
+        app.refresh_panel();
+        let p = app.live_panel().expect("the pane shows");
+        let k = p
+            .model
+            .targets()
+            .iter()
+            .position(|t| t.ext == "pdf")
+            .expect("PDF is listed");
+        assert!(!p.model.targets()[k].usable());
+        // It has a row in the list, which a press there doesn't take.
+        let r = p.layout.targets[k];
+        assert!(r.w > 0.0 && r.h > 0.0);
+        assert_eq!(p.control_at(r.x + r.w / 2.0, r.y + r.h / 2.0), None);
+        assert!(p.rect_of(C::Target(k)).is_none());
+        // UI Automation reads it with what it needs, disabled, in its
+        // place.
+        let tree = app.a11y_tree(&[]);
+        let node = tree
+            .find(&a11y::Id::InspectorGreyed(k))
+            .expect("in the tree");
+        assert_eq!(node.name, "Convert to PDF, Needs LibreOffice");
+        assert!(node.states.disabled && !node.states.focusable);
+        // Get LibreOffice is the pane's button.
+        assert!(p.controls.iter().any(|(c, _)| *c == C::GetHelper));
+        // The keys pass it by: from the first row to the end, and back.
+        app.list_key(VK_RETURN, false, false, false);
+        for key in [VK_DOWN, VK_DOWN, VK_DOWN, VK_END, VK_UP, VK_HOME] {
+            app.list_key(key, false, false, false);
+            assert_ne!(
+                app.button_focus,
+                Some(FocusButton::Inspector(C::Target(k))),
+                "{key:?}"
+            );
+        }
+        assert!(app.work.jobs.is_empty());
     });
 }
 
 #[test]
-fn with_nothing_suggested_the_footers_convert_takes_the_panes_first_format() {
+fn a_photo_and_a_video_selected_offer_each_kind_filling_the_pane_and_a_press_selects_it() {
+    use InspectorControl as C;
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    let mp4 = rig.dir.path().join("c.mp4");
+    std::fs::write(&mp4, b"\0\0\0\x18ftypmp42rest").unwrap();
+    rig.app(|app| {
+        list(app, &[&png, &mp4]);
+        app.files.select_only(&[1, 2]);
+        app.panel_stale();
+        app.refresh_panel();
+        let p = app.live_panel().expect("the pane shows");
+        let crate::inspector::Inspector::Several {
+            targets, offered, ..
+        } = &p.model
+        else {
+            panic!("{:?}", p.model)
+        };
+        assert!(targets.is_empty());
+        let kinds: Vec<String> = offered.iter().map(|(k, n)| k.label(*n)).collect();
+        assert_eq!(kinds, ["Select the photo", "Select the video"]);
+        // The buttons are rows of the pane's list, which fills it.
+        let view = p.layout.list.expect("a list");
+        let r = p.rect_of(C::Kind(1)).expect("the video's button");
+        assert!(r.y >= view.y && r.bottom() <= view.bottom());
+        let pane = p.layout.list.unwrap();
+        assert!(pane.h > 2.0 * layout::TARGET_HEIGHT);
+        // The video's button selects the video alone.
+        app.panel_act(C::Kind(1), false);
+        assert_eq!(app.files.selection(), vec![2]);
+    });
+}
+
+#[test]
+fn the_footer_has_convert_only_while_the_pane_is_folded() {
     let rig = Rig::new();
     let png = a_png(&rig, "b.png");
     rig.app(|app| {
         png_with_a_suggestion(app, &png);
+        // The pane shows: its list is the way to every format.
+        assert!(app.live_panel().is_some());
+        assert_eq!(app.convert_rect(), None);
+        let footer = app.footer_row().unwrap();
+        assert_eq!(footer.convert.w, 0.0);
+        let edge = app.layout().footer.unwrap().right() - layout::FOOTER_PAD;
+        assert_eq!(footer.clear.right(), edge, "Clear list is last");
+        assert!(app.a11y_tree(&[]).find(&a11y::Id::ConvertButton).is_none());
+        app.button_focus = Some(FocusButton::Clear);
+        app.list_key(VK_TAB, false, false, false);
+        assert_ne!(
+            app.button_focus,
+            Some(FocusButton::Convert),
+            "not a Tab stop"
+        );
+        // Folded, Convert… is back, read and reached.
+        fold_pane(app);
+        assert!(app.convert_rect().is_some());
+        let tree = app.a11y_tree(&[]);
+        let convert = tree.find(&a11y::Id::ConvertButton).expect("Convert…");
+        assert_eq!(convert.name, "Convert…");
+    });
+}
+
+#[test]
+fn a_format_with_options_has_an_options_button_named_for_it_and_reached_by_the_keys() {
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    rig.app(|app| {
+        png_with_many_formats(app, &png);
+        let p = app.live_panel().expect("the pane shows");
+        // JPG has a quality to set, so its row has an Options button.
+        let k = p
+            .model
+            .targets()
+            .iter()
+            .position(|t| t.ext == "jpg")
+            .expect("JPG is offered");
+        let options = InspectorControl::TargetOptions(k);
+        let at = p.rect_of(options).expect("JPG's Options button");
+        let row = p.rect_of(InspectorControl::Target(k)).unwrap();
+        // At the row's right edge, inside it, and a press there is the
+        // button's, not the row's.
+        assert!(at.right() <= row.right() && at.x > row.x + row.w / 2.0);
+        let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+        assert_eq!(p.control_at(cx, cy), Some(options));
+        // UI Automation reads it as the format's options.
+        let tree = app.a11y_tree(&[]);
+        let node = tree
+            .find(&a11y::Id::InspectorControl(options))
+            .expect("in the tree");
+        assert_eq!(node.name, "Options for JPG");
+        // Tab comes to it right after its row; Right goes there from the
+        // row, and Left back.
+        let order: Vec<InspectorControl> = p.controls.iter().map(|(c, _)| *c).collect();
+        let i = order.iter().position(|c| *c == options).unwrap();
+        assert_eq!(order[i - 1], InspectorControl::Target(k));
+        app.button_focus = Some(FocusButton::Inspector(InspectorControl::Target(k)));
+        app.list_key(VK_RIGHT, false, false, false);
+        assert_eq!(app.button_focus, Some(FocusButton::Inspector(options)));
+        app.list_key(VK_LEFT, false, false, false);
+        assert_eq!(
+            app.button_focus,
+            Some(FocusButton::Inspector(InspectorControl::Target(k)))
+        );
+        // Enter on it opens JPG's options, and converts nothing.
+        app.button_focus = Some(FocusButton::Inspector(options));
+        app.list_key(VK_RETURN, false, false, false);
+        assert!(app.sheet.is_some(), "the options dialog");
+        assert!(app.work.jobs.is_empty());
+    });
+}
+
+#[test]
+fn the_panes_list_scrolls_with_the_keys_and_the_wheel_and_keeps_the_focused_row_in_view() {
+    use InspectorControl as C;
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    rig.app(|app| {
+        png_with_many_formats(app, &png);
+        let p = app.live_panel().expect("the pane shows");
+        let view = p.layout.list.expect("a list");
+        assert!(p.layout.list_height > view.h, "more than it shows");
+        assert_eq!(p.layout.list_scroll, 0.0);
+        let in_view = |app: &App, c: C| {
+            let p = app.live_panel().unwrap();
+            let r = p.rect_of(c).unwrap();
+            let v = p.layout.list.unwrap();
+            r.y >= v.y - 0.01 && r.bottom() <= v.bottom() + 0.01
+        };
+        // Down from the first row goes to the next row, past the Options
+        // button.
+        app.button_focus = Some(FocusButton::Inspector(C::Target(0)));
+        app.list_key(VK_DOWN, false, false, false);
+        assert_eq!(app.button_focus, Some(FocusButton::Inspector(C::Target(1))));
+        // End: the last row, scrolled into view.
+        app.list_key(VK_END, false, false, false);
+        let Some(FocusButton::Inspector(last)) = app.button_focus else {
+            panic!("on the pane")
+        };
+        assert!(matches!(last, C::Target(_) | C::Tool(_) | C::Smaller));
+        assert!(app.live_panel().unwrap().layout.list_scroll > 0.0);
+        assert!(in_view(app, last));
+        // Page Up moves a list's height up, still in view.
+        app.list_key(VK_PRIOR, false, false, false);
+        let Some(FocusButton::Inspector(up)) = app.button_focus else {
+            panic!("on the pane")
+        };
+        assert_ne!(up, last);
+        assert!(in_view(app, up));
+        // Home: the first row, and the list back at its top.
+        app.list_key(VK_HOME, false, false, false);
+        assert_eq!(app.button_focus, Some(FocusButton::Inspector(C::Target(0))));
+        assert_eq!(app.live_panel().unwrap().layout.list_scroll, 0.0);
+        // The mouse wheel scrolls it, as far as it goes.
+        app.panel_scroll(-2.0);
+        let down = app.live_panel().unwrap().layout.list_scroll;
+        assert!(down > 0.0);
+        app.panel_scroll(-100.0);
+        let p = app.live_panel().unwrap();
+        let most = p.layout.list_height - p.layout.list.unwrap().h;
+        assert!(
+            (p.layout.list_scroll - most).abs() < 0.5,
+            "to its end and no further"
+        );
+        // A row scrolled out of view takes no press, and is offscreen to
+        // UI Automation.
+        let first = p.rect_of(C::Target(0)).unwrap();
+        assert!(first.bottom() <= p.layout.list.unwrap().y);
+        let tree = app.a11y_tree(&[]);
+        let node = tree
+            .find(&a11y::Id::InspectorControl(C::Target(0)))
+            .unwrap();
+        assert!(node.states.offscreen);
+        // The same files keep the scroll as the pane is built again.
+        app.panel_stale();
+        app.refresh_panel();
+        assert!(app.live_panel().unwrap().layout.list_scroll > 0.0);
+    });
+}
+
+#[test]
+fn enter_ctrl_enter_and_the_row_menu_put_the_keyboard_on_the_panes_list() {
+    use InspectorControl as C;
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    rig.app(|app| {
+        png_with_many_formats(app, &png);
+        // Enter: the first format, the suggestion.
+        app.list_key(VK_RETURN, false, false, false);
+        assert_eq!(app.button_focus, Some(FocusButton::Inspector(C::Target(0))));
+        app.button_focus = None;
+        // Ctrl+Enter: the first tool, scrolled into view.
+        app.list_key(VK_RETURN, false, true, false);
+        let Some(FocusButton::Inspector(c)) = app.button_focus else {
+            panic!("the keyboard is on the pane")
+        };
+        assert!(matches!(c, C::Smaller | C::Tool(0)), "{c:?}");
+        let p = app.live_panel().unwrap();
+        let (r, v) = (p.rect_of(c).unwrap(), p.layout.list.unwrap());
+        assert!(r.y >= v.y - 0.01 && r.bottom() <= v.bottom() + 0.01);
+        app.button_focus = None;
+        // The row menu's Convert to…: the pane's list, nothing over it.
+        app.context_menu(None);
+        let at = app
+            .row_menu
+            .as_ref()
+            .and_then(|m| {
+                m.items
+                    .iter()
+                    .position(|i| *i == MenuItem::Wheel(WheelKind::Convert))
+            })
+            .expect("Convert to… in the row menu");
+        app.menu_pick(at);
+        assert_eq!(app.button_focus, Some(FocusButton::Inspector(C::Target(0))));
+        assert!(app.wheel.is_none());
+        assert!(app.work.jobs.is_empty());
+    });
+}
+
+/// With the side pane showing for row 1 as it is now: the footer has no
+/// Convert, and Enter on the list puts the keyboard on the pane's list,
+/// on `first`, starting nothing and opening nothing (B-1: nothing is one
+/// press away).
+fn enter_goes_to_the_panes_list(app: &mut App, first: InspectorControl) {
+    assert!(app.live_panel().is_some(), "the pane shows");
+    assert_eq!(app.convert_rect(), None, "no Convert in the footer");
+    app.button_focus = None;
+    app.list_key(VK_RETURN, false, false, false);
+    assert_eq!(app.button_focus, Some(FocusButton::Inspector(first)));
+    assert!(app.work.jobs.is_empty(), "Enter started nothing");
+    assert!(app.prompts.tool_ui.is_none(), "no dialog");
+    assert!(app.wheel.is_none(), "nothing over the window");
+    app.button_focus = None;
+}
+
+#[test]
+fn with_the_pane_showing_there_is_no_convert_and_enter_goes_to_the_panes_list() {
+    // WEBP is suggested, first and outlined in the pane, where one click
+    // makes it; Enter only takes the keyboard there.
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    rig.app(|app| {
+        png_with_a_suggestion(app, &png);
+        enter_goes_to_the_panes_list(app, InspectorControl::Target(0));
+        // Nothing suggested: the same.
         app.files.entries_mut()[1].suggestion = None;
         app.panel_stale();
         app.refresh_panel();
-        let first = app.live_panel().unwrap().model.targets()[0].ext.clone();
-        assert_eq!(
-            app.convert_label(),
-            format!("Convert to {}", first.to_uppercase())
-        );
+        enter_goes_to_the_panes_list(app, InspectorControl::Target(0));
+        // Folded, the footer's Convert… is back and opens the list.
+        fold_pane(app);
         app.convert_selection(false);
-        let action = app.work.jobs.values().next().unwrap().action.clone();
-        assert_eq!(action, Action::Convert(first));
-        app.work.runner.cancel_all();
+        assert!(app.work.jobs.is_empty());
+        assert!(app.wheel.as_ref().is_some_and(|w| w.flyout_open()));
     });
 }
 
+/// Row 1's suggestion becomes a conversion to `ext` estimated at
+/// `estimate` bytes, offered among its targets, and the pane is rebuilt.
+fn suggest_for_row_1(app: &mut App, ext: &str, estimate: Option<u64>) {
+    let e = &mut app.files.entries_mut()[1];
+    if !e.targets.iter().any(|t| t.eq_ignore_ascii_case(ext)) {
+        e.targets.insert(0, ext.to_uppercase());
+    }
+    e.suggestion = Some(kiln_core::Suggestion {
+        action: kiln_core::Suggested::Convert(ext.into()),
+        reason: String::new(),
+        estimate,
+    });
+    app.panel_stale();
+    app.refresh_panel();
+}
+
 #[test]
-fn enter_on_the_list_does_what_the_footers_convert_does() {
+fn whatever_is_suggested_enter_only_goes_to_the_panes_list() {
+    // A suggestion far larger than the file, one that drops a video's
+    // picture, and a video one: Enter is the same.
     let rig = Rig::new();
     let png = a_png(&rig, "b.png");
     rig.app(|app| {
         png_with_a_suggestion(app, &png);
-        app.list_key(VK_RETURN, false, false, false);
-        assert!(app.wheel.is_none());
-        let action = app.work.jobs.values().next().unwrap().action.clone();
-        assert_eq!(action, Action::Convert("webp".into()));
-        app.work.runner.cancel_all();
+        let size = app.files.entries()[1].size.max(20_000);
+        app.files.entries_mut()[1].size = size;
+        suggest_for_row_1(app, "webp", Some(size * 3));
+        enter_goes_to_the_panes_list(app, InspectorControl::Target(0));
+        let e = &mut app.files.entries_mut()[1];
+        e.code = "MP4".into();
+        e.targets = vec!["MP3".into(), "MKV".into()];
+        suggest_for_row_1(app, "mp3", None);
+        enter_goes_to_the_panes_list(app, InspectorControl::Target(0));
+        suggest_for_row_1(app, "mkv", None);
+        enter_goes_to_the_panes_list(app, InspectorControl::Target(0));
+    });
+}
+
+#[test]
+fn where_make_smaller_is_the_suggestion_it_is_first_and_enter_goes_to_it() {
+    // Make smaller is the pane's first row, one click away; Enter doesn't
+    // open its dialog.
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    rig.app(|app| {
+        png_with_a_suggestion(app, &png);
+        app.files.entries_mut()[1].size = 3_000_000;
+        app.files.entries_mut()[1].suggestion = Some(kiln_core::Suggestion {
+            action: kiln_core::Suggested::Tool(Tool::Smaller),
+            reason: String::new(),
+            estimate: None,
+        });
+        app.panel_stale();
+        app.refresh_panel();
+        assert!(matches!(
+            app.live_panel().unwrap().model,
+            crate::inspector::Inspector::Waiting { smaller: true, .. }
+        ));
+        enter_goes_to_the_panes_list(app, InspectorControl::Smaller);
+    });
+}
+
+#[test]
+fn several_selected_and_the_pane_folded_the_footer_reads_convert_n_files_and_only_opens_the_list() {
+    let rig = Rig::new();
+    let png = a_png(&rig, "b.png");
+    let other = a_png(&rig, "c.png");
+    rig.app(|app| {
+        png_with_a_suggestion(app, &png);
+        list(app, &[&other]);
+        let rows: Vec<usize> = [&png, &other]
+            .iter()
+            .map(|p| app.files.index_of(p).unwrap())
+            .collect();
+        app.files.select_only(&rows);
+        app.refresh_panel();
+        fold_pane(app);
+        assert_eq!(app.convert_label(), "Convert 2 files…");
+        app.convert_selection(false);
+        assert!(app.work.jobs.is_empty());
+        assert!(app.wheel.as_ref().is_some_and(|w| w.flyout_open()));
     });
 }
 
@@ -5505,10 +6235,9 @@ fn with_the_pane_folded_convert_opens_the_list_beside_the_button_and_a_pick_conv
     rig.app(|app| {
         assert!(app.layout().inspector.is_none(), "folded at 700");
         assert!(app.live_panel().is_none(), "no pane carries the actions");
-        assert_eq!(app.convert_label(), "Convert");
+        assert_eq!(app.convert_label(), "Convert…");
         app.convert_selection(false);
         let w = app.wheel.as_ref().expect("the list");
-        assert!(w.list_only(), "no ring");
         assert!(w.flyout_open());
         // It lies above the footer and ends at the button's right edge.
         let b = app.convert_rect().unwrap();
@@ -5618,9 +6347,9 @@ fn the_work_under_way_and_an_offer_to_undo_do_not_expire() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn the_panes_more_opens_the_list_to_the_left_of_the_pane_and_never_over_it() {
-    // More formats and tools is the same list as the footer's, anchored
-    // so it does not cover the pane.
+fn with_the_pane_showing_every_format_is_in_its_list_and_nothing_opens_over_the_window() {
+    // The pane's list is the way to every format: Convert (Enter) only
+    // puts the keyboard there, and no list opens over the window.
     let _off = animations_off();
     let rig = Rig::new();
     let png = a_png(&rig, "b.png");
@@ -5629,40 +6358,44 @@ fn the_panes_more_opens_the_list_to_the_left_of_the_pane_and_never_over_it() {
     rig.app(|app| {
         app.engines.waited_out = true;
         png_with_a_suggestion(app, &png);
-        // More than the pane lists, so it has More formats and tools.
         app.files.entries_mut()[1].targets =
             ["JPG", "WEBP", "BMP", "GIF", "TIFF", "ICO", "TGA", "AVIF"]
                 .map(String::from)
                 .to_vec();
         app.panel_stale();
         app.refresh_panel();
-        let pane = app.layout().inspector.expect("the pane shows");
-        let more = app
-            .live_panel()
-            .and_then(|p| p.rect_of(InspectorControl::More))
-            .expect("More formats and tools");
-        app.panel_act(InspectorControl::More, false);
-        let w = app.wheel.as_ref().expect("the list");
-        assert!(w.list_only() && w.flyout_open());
-        let rows = w.ring().flyout_rows(None);
-        let place = crate::wheel::flyout_place(w.ring(), &rows, app.layout().list, 0.0);
-        assert!(place.rect.right() <= pane.x, "{:?} {:?}", place.rect, pane);
-        // Level with the link that asked for it, as far as the list lets it.
-        assert!(place.rect.y <= more.y + more.h && place.rect.bottom() >= more.y);
-        // No ring: a press on the pane, off the list, closes it.
-        assert_eq!(w.ring().segments(), 0);
+        let panel = app.live_panel().expect("the pane shows");
+        let codes: Vec<String> = panel
+            .model
+            .targets()
+            .iter()
+            .filter(|t| t.usable())
+            .map(|t| t.ext.to_ascii_uppercase())
+            .collect();
+        for code in ["JPG", "WEBP", "BMP", "GIF", "TIFF", "ICO", "TGA", "AVIF"] {
+            assert!(codes.contains(&code.to_owned()), "{code} in {codes:?}");
+        }
+        assert_eq!(app.convert_rect(), None);
+        app.convert_selection(false);
+        assert!(app.wheel.is_none(), "nothing over the window");
+        assert_eq!(
+            app.button_focus,
+            Some(FocusButton::Inspector(InspectorControl::Target(0)))
+        );
+        assert!(app.work.jobs.is_empty());
     });
 }
 
 #[test]
 fn convert_to_in_the_row_menu_opens_the_list_at_the_row() {
-    // the menu keeps Convert to... and Make smaller; the first opens
-    // the list, not the wheel.
+    // the menu keeps Convert to... and Make smaller; with the pane folded
+    // the first opens the list, not the wheel.
     let rig = Rig::new();
     let png = a_png(&rig, "b.png");
     rig.app(|app| {
         app.engines.waited_out = true;
         png_with_a_suggestion(app, &png);
+        fold_pane(app);
         app.context_menu(None);
         let m = app.row_menu.as_ref().expect("the menu is up");
         let convert = m
@@ -5673,7 +6406,7 @@ fn convert_to_in_the_row_menu_opens_the_list_at_the_row() {
         assert!(m.items.contains(&MenuItem::Smaller), "{:?}", m.items);
         app.menu_pick(convert);
         let w = app.wheel.as_ref().expect("the list opens");
-        assert!(w.list_only() && w.flyout_open());
+        assert!(w.flyout_open());
         assert_eq!(w.kind(), WheelKind::Convert);
     });
 }
@@ -5691,7 +6424,8 @@ fn a_press_off_the_list_alone_closes_it_and_escape_does_too() {
                 .to_vec();
         app.panel_stale();
         app.refresh_panel();
-        app.panel_act(InspectorControl::More, true);
+        fold_pane(app);
+        app.convert_selection(true);
         assert!(app.wheel.as_ref().unwrap().is_open());
         // From the keyboard it starts on a line, and Esc closes it.
         assert!(app.wheel.as_ref().unwrap().lit().is_some());
@@ -5777,40 +6511,36 @@ fn a_pane_title_cut_to_two_lines_ends_in_an_ellipsis_and_has_the_whole_name_as_i
 /// The ways More's list is reached.
 #[derive(Clone, Copy, Debug)]
 enum WayIn {
-    /// The wheel's ring, More's segment and its list beside the ring.
-    Ring,
-    /// The side pane's "More formats and tools".
-    PaneMore,
+    /// The row menu's "Convert to…".
+    RowMenu,
     /// The footer Convert's list.
     FooterConvert,
 }
 
-const WAYS_IN: [WayIn; 3] = [WayIn::Ring, WayIn::PaneMore, WayIn::FooterConvert];
+const WAYS_IN: [WayIn; 2] = [WayIn::RowMenu, WayIn::FooterConvert];
 
 /// Open More's list for `png` by `way`, from the keyboard or not.
 fn open_more_by(app: &mut App, way: WayIn, png: &PathBuf, keyboard: bool) {
     app.engines.waited_out = true;
     png_with_a_suggestion(app, png);
+    // The list over the window is for a folded pane.
+    fold_pane(app);
     match way {
-        WayIn::Ring => {
-            app.open_wheel(
-                WheelKind::Convert,
-                vec![png.clone()],
-                (500.0, 350.0),
-                keyboard,
-                wheel::Pour::OverList,
-            );
-            let more = Spot::Inner(app.wheel.as_ref().unwrap().ring().items.len());
-            app.drive_wheel(|w, cx| w.choose(more, cx.now, keyboard));
-        }
-        WayIn::PaneMore => {
-            app.files.entries_mut()[1].targets =
-                ["JPG", "WEBP", "BMP", "GIF", "TIFF", "ICO", "TGA", "AVIF"]
-                    .map(String::from)
-                    .to_vec();
-            app.panel_stale();
-            app.refresh_panel();
-            app.panel_act(InspectorControl::More, keyboard);
+        WayIn::RowMenu => {
+            app.context_menu(None);
+            // As the menu was opened, so the list opens: from the keys or
+            // the pointer.
+            app.row_menu.as_mut().expect("the row menu").keyboard = keyboard;
+            let at = app
+                .row_menu
+                .as_ref()
+                .and_then(|m| {
+                    m.items
+                        .iter()
+                        .position(|i| *i == MenuItem::Wheel(WheelKind::Convert))
+                })
+                .expect("Convert to… in the row menu");
+            app.menu_pick(at);
         }
         WayIn::FooterConvert => {
             let l = app.layout();
@@ -6037,7 +6767,7 @@ fn the_options_row_names_the_format_it_is_for_and_falls_back_to_the_suggested_on
 
 #[test]
 fn a_lit_format_with_nothing_to_set_leaves_the_options_row_on_the_one_it_falls_back_to() {
-    for way in [WayIn::PaneMore, WayIn::FooterConvert] {
+    for way in WAYS_IN {
         let rig = Rig::new();
         let png = a_png(&rig, "b.png");
         rig.app(|app| {

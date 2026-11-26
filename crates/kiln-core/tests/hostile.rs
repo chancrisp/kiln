@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use kiln_core::{inspect, spawn_parser, CancelToken, Error, Facts, Kiln, Limit, Options, PdfFacts};
+use kiln_core::{inspect, CancelToken, Error, Facts, Kiln, Limit, Options, PdfFacts};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
-use support::{files_in, fixture, stage};
+use support::{convert_doc, files_in, fixture, kiln_does, on_parser, stage};
 
 const SELF_REFERENCE: &str = "This PDF's pages refer to themselves, so Kiln can't read its text.";
 const SVG_TOO_DEEP: &str = "This SVG is nested too deeply to draw.";
@@ -60,14 +60,6 @@ unsafe impl GlobalAlloc for Watching {
 
 #[global_allocator]
 static ALLOCATOR: Watching = Watching;
-
-/// Runs `f` on a parser thread and waits for it, as the app runs jobs.
-fn on_parser<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    spawn_parser("kiln-test", f)
-        .expect("start a parser thread")
-        .join()
-        .expect("the parser thread finished without panicking")
-}
 
 /// `inspect` reads one PDF at a time, so tests that call it take turns.
 static PDF: Mutex<()> = Mutex::new(());
@@ -844,4 +836,168 @@ fn make_smaller_decodes_a_lying_jpg_within_its_claim() {
     // Four bytes a pixel at most: the decoder's own buffer.
     let picture = 4_000 * 3_000 * 4;
     assert!(largest <= picture, "a single allocation of {largest} bytes");
+}
+
+/// An OpenDocument file at `path` of type `mime`, holding `content`.
+fn odf(path: &Path, mime: &str, content: &str) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(mime.as_bytes()).unwrap();
+    zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(content.as_bytes()).unwrap();
+    zip.finish().unwrap();
+}
+
+#[test]
+fn zip_bomb_docx_fails_one_job() {
+    use std::io::Write;
+    kiln_does("docx", "txt");
+    let dir = tempfile::tempdir().unwrap();
+    let docx = dir.path().join("bomb.docx");
+    // A document.xml of about 300 MB: the start of a document, then zeros.
+    // It is written a megabyte at a time, so it is never whole in memory.
+    {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&docx).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#).unwrap();
+        zip.start_file("_rels/.rels", options).unwrap();
+        zip.write_all(br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#).unwrap();
+        zip.start_file("word/document.xml", options.large_file(true))
+            .unwrap();
+        zip.write_all(br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>"#).unwrap();
+        let zeros = vec![0u8; 1 << 20];
+        for _ in 0..300 {
+            zip.write_all(&zeros).unwrap();
+        }
+        zip.write_all(b"</w:t></w:r></w:p></w:body></w:document>")
+            .unwrap();
+        zip.finish().unwrap();
+    }
+    assert!(fs::metadata(&docx).unwrap().len() < 10 << 20);
+
+    let (result, took) = convert_doc(&docx, "txt");
+    let err = result.expect_err("a zip bomb converted");
+    assert!(matches!(err, Error::Unsafe(_)), "{err:?}");
+    assert!(took < Duration::from_secs(60), "took {took:?}");
+    assert_eq!(files_in(dir.path()), ["bomb.docx"], "{err}");
+}
+
+#[test]
+fn billion_laughs_odt_fails_one_job() {
+    kiln_does("odt", "txt");
+    let dir = tempfile::tempdir().unwrap();
+    let odt = dir.path().join("laughs.odt");
+    let mut doctype = String::from(r#"<!DOCTYPE office:document-content [<!ENTITY a0 "lol">"#);
+    for n in 1..10 {
+        let prev = format!("&a{};", n - 1).repeat(10);
+        doctype += &format!(r#"<!ENTITY a{n} "{prev}">"#);
+    }
+    doctype += "]>";
+    let content = format!(
+        r#"<?xml version="1.0"?>{doctype}<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>&a9;</text:p></office:text></office:body></office:document-content>"#
+    );
+    odf(&odt, "application/vnd.oasis.opendocument.text", &content);
+
+    let (result, took) = convert_doc(&odt, "txt");
+    let err = result.expect_err("a billion laughs converted");
+    assert!(matches!(err, Error::Unreadable { .. }), "{err:?}");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert_eq!(files_in(dir.path()), ["laughs.odt"], "{err}");
+}
+
+#[test]
+fn ods_repeat_bomb_converts_fast() {
+    kiln_does("ods", "csv");
+    let dir = tempfile::tempdir().unwrap();
+    let ods = dir.path().join("repeat.ods");
+    let content = r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Sheet1">
+<table:table-row><table:table-cell office:value-type="string"><text:p>glaze</text:p></table:table-cell><table:table-cell table:number-columns-repeated="1000000000"/></table:table-row>
+<table:table-row table:number-rows-repeated="1000000000"><table:table-cell table:number-columns-repeated="1000000000"/></table:table-row>
+</table:table></office:spreadsheet></office:body></office:document-content>"#;
+    odf(
+        &ods,
+        "application/vnd.oasis.opendocument.spreadsheet",
+        content,
+    );
+
+    let (result, took) = convert_doc(&ods, "csv");
+    let out = result.expect("an ODS with huge repeats converts");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert!(fs::read_to_string(&out).unwrap().contains("glaze"));
+    assert_eq!(files_in(dir.path()), ["repeat.csv", "repeat.ods"]);
+}
+
+#[test]
+fn deep_html_to_docx_converts() {
+    kiln_does("html", "docx");
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("deep.html");
+    let depth = 100_000;
+    fs::write(
+        &html,
+        format!(
+            "<html><body>{}Deep words{}</body></html>",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        ),
+    )
+    .unwrap();
+
+    let (result, took) = convert_doc(&html, "docx");
+    let out = result.expect("deeply nested HTML converts");
+    assert!(took < Duration::from_secs(60), "took {took:?}");
+    support::assert_output(&out, "docx");
+    assert_eq!(files_in(dir.path()), ["deep.docx", "deep.html"]);
+}
+
+#[test]
+fn a_deep_svg_picture_to_odt_fails_one_job() {
+    kiln_does("html", "odt");
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("deep-svg.html");
+    // About 3 MB of groups nested 1,000,000 deep. A parser that recursed
+    // once per level would overflow its stack.
+    let depth = 1_000_000;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}{}</svg>"#,
+        "<g>".repeat(depth),
+        "</g>".repeat(depth)
+    );
+    let uri = kiln_doc::media::to_data_uri("image/svg+xml", svg.as_bytes());
+    fs::write(
+        &html,
+        format!(r#"<html><body><p>Words</p><img src="{uri}" alt="A drawing"></body></html>"#),
+    )
+    .unwrap();
+
+    let (result, took) = convert_doc(&html, "odt");
+    // The job ends, with a file or with an error, and the process lives.
+    if let Err(err) = &result {
+        assert!(
+            matches!(err, Error::Unsafe(_) | Error::Unreadable { .. }),
+            "{err:?}"
+        );
+    }
+    assert!(took < Duration::from_secs(60), "took {took:?}");
+}
+
+#[test]
+fn a_txt_of_two_million_lines_to_pdf_fails_one_job_quickly() {
+    kiln_does("txt", "pdf");
+    let dir = tempfile::tempdir().unwrap();
+    let txt = dir.path().join("lines.txt");
+    // About 4 MB: two million paragraphs of one letter each.
+    fs::write(&txt, "a\n\n".repeat(2_000_000 / 2 * 2)).unwrap();
+
+    let (result, took) = convert_doc(&txt, "pdf");
+    let err = result.expect_err("two million paragraphs converted");
+    assert!(matches!(err, Error::Unsafe(_)), "{err:?}");
+    assert!(took < Duration::from_secs(60), "took {took:?}");
+    assert_eq!(files_in(dir.path()), ["lines.txt"], "{err}");
 }

@@ -107,7 +107,12 @@ impl Drop for Modal {
 pub fn set_clipboard(hwnd: HWND, text: &str) -> Result<()> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        OpenClipboard(Some(hwnd))?;
+        // Another program (a clipboard manager) may hold it for a moment,
+        // as the readers below allow for.
+        if OpenClipboard(Some(hwnd)).is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            OpenClipboard(Some(hwnd))?;
+        }
         let result = (|| {
             EmptyClipboard()?;
             let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
@@ -344,6 +349,28 @@ fn test_text_scale() -> Option<f32> {
     None
 }
 
+/// Keep the multithreaded apartment for as long as Kiln runs, from the
+/// first call on.
+///
+/// A WinRT object made on a thread with no COM of its own lives in the
+/// implicit multithreaded apartment, and only while that apartment does:
+/// once the last thread in it leaves (a Media Foundation worker ends, and
+/// its `CoUninitialize` is the last), Windows tears it down and unloads the
+/// DLLs it loaded. `UISettings` and the activation factory windows-rs keeps
+/// for it then point into `Windows.UI.dll` after it has gone, and the next
+/// call runs code that isn't there. Kiln's own window thread is a
+/// single-threaded apartment for its whole life, but each in-process window
+/// test makes its `TextScale` on a thread with no COM, and that is how the
+/// lib tests ended in access violations under load. The usage is never
+/// given back: the apartment, and what it loaded, stay until Kiln ends.
+fn keep_the_mta() {
+    static KEEP: std::sync::Once = std::sync::Once::new();
+    KEEP.call_once(|| {
+        // SAFETY: a plain COM call; its cookie is kept for good.
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+    });
+}
+
 /// Windows' Text size (Settings > Accessibility > Text size), read through
 /// `UISettings.TextScaleFactor`, and told when it changes.
 pub struct TextScale {
@@ -358,6 +385,7 @@ impl TextScale {
     pub fn new(changed: impl Fn() + Send + 'static) -> Self {
         use windows::Foundation::TypedEventHandler;
         use windows::UI::ViewManagement::UISettings;
+        keep_the_mta();
         let Ok(settings) = UISettings::new() else {
             return Self {
                 settings: None,
@@ -546,11 +574,11 @@ pub fn ask(hwnd: HWND, prompt: &Prompt) -> PromptButton {
     };
     let chosen = task_dialog(&config).unwrap_or_else(|| {
         // Without the task dialog (a build missing Kiln's manifest), a
-        // plain OK or Cancel, where OK takes the first choice.
+        // plain OK or Cancel, where OK takes the choice that isn't Cancel.
         let r =
             unsafe { MessageBoxW(Some(hwnd), &title, w!("Kiln"), MB_OKCANCEL | MB_ICONWARNING) };
-        match prompt.buttons.first() {
-            Some(&b) if r == IDOK => id(0, b),
+        match ok_choice(prompt) {
+            Some(k) if r == IDOK => id(k, prompt.buttons[k]),
             _ => IDCANCEL.0,
         }
     });
@@ -560,6 +588,15 @@ pub fn ask(hwnd: HWND, prompt: &Prompt) -> PromptButton {
         .enumerate()
         .find(|&(k, &b)| id(k, b) == chosen)
         .map_or(PromptButton::Cancel, |(_, &b)| b)
+}
+
+/// The button OK stands for when only a plain OK or Cancel can be shown:
+/// the prompt's first that isn't Cancel. `None` when Cancel is all it has.
+fn ok_choice(prompt: &Prompt) -> Option<usize> {
+    prompt
+        .buttons
+        .iter()
+        .position(|&b| b != PromptButton::Cancel)
 }
 
 /// The `T` a message's `lparam` points at, borrowed; `None` for a null one.
@@ -681,6 +718,43 @@ pub fn show_in_folder(folder: &Path, files: &[PathBuf]) -> Result<()> {
         ILFree(Some(dir));
         result
     }
+}
+
+/// Move `files` to the Recycle Bin, as Explorer's Delete does: never a
+/// permanent delete without asking, since a drive with no Recycle Bin
+/// gets Windows' own "permanently delete?" warning, and no progress
+/// window. True when every one of them is gone from its folder.
+pub fn recycle(hwnd: HWND, files: &[PathBuf]) -> bool {
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+        FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING,
+    };
+    if files.is_empty() {
+        return false;
+    }
+    // One that has gone since it was made is passed over: the shell
+    // would fail the whole operation on it.
+    let files: Vec<&PathBuf> = files.iter().filter(|f| f.exists()).collect();
+    if files.is_empty() {
+        return true;
+    }
+    let run = || -> Result<bool> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+            op.SetOperationFlags(
+                FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT,
+            )?;
+            op.SetOwnerWindow(hwnd)?;
+            for f in &files {
+                let item: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(f.as_os_str()), None)?;
+                op.DeleteItem(&item, None)?;
+            }
+            op.PerformOperations()?;
+            Ok(!op.GetAnyOperationsAborted()?.as_bool())
+        }
+    };
+    run().unwrap_or(false) && files.iter().all(|f| !f.exists())
 }
 
 /// Open `file` in its usual app. False if Windows couldn't.
@@ -1060,9 +1134,75 @@ pub fn module_base() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_size_outlives_every_other_thread_leaving_the_mta() {
+        // A test's window thread has no COM of its own, so the TextScale
+        // made on it is in the implicit multithreaded apartment. A Media
+        // Foundation worker joins the apartment and leaves it as it ends;
+        // when the last thread leaves, Windows tears the apartment down and
+        // unloads Windows.UI.dll under UISettings, and the next call into it
+        // runs code that is no longer there (the access violations of the
+        // lib tests under load). The text size keeps the apartment.
+        use std::sync::mpsc::channel;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        let loaded = || unsafe { GetModuleHandleW(w!("Windows.UI.dll")) }.is_ok();
+        let (joined_tx, joined) = channel();
+        let (leave_tx, leave) = channel::<()>();
+        let worker = std::thread::spawn(move || {
+            // SAFETY: COM for this thread, left below.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+            joined_tx.send(()).unwrap();
+            leave.recv().unwrap();
+            // SAFETY: balances the CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        });
+        joined.recv().unwrap();
+        let scale = TextScale::new(|| {});
+        assert!(scale.settings.is_some(), "UISettings is there");
+        let _ = scale.factor();
+        leave_tx.send(()).unwrap();
+        worker.join().unwrap();
+        if !loaded() {
+            // Dropped, it would call into the unloaded DLL and end the
+            // process instead of failing the test.
+            std::mem::forget(scale);
+            panic!("Windows.UI.dll was unloaded under UISettings");
+        }
+        let _ = scale.factor();
+        drop(scale);
+        // A new one is made through the factory windows-rs keeps.
+        let _ = TextScale::new(|| {}).factor();
+    }
+
+    #[test]
+    fn a_result_gone_since_is_passed_over_not_a_failure() {
+        // Nothing is left to move, so the shell is never asked and the
+        // row can go back to ready.
+        let gone = std::env::temp_dir().join("kiln-no-such-result-4d1e.jpg");
+        assert!(!gone.exists());
+        assert!(recycle(HWND::default(), &[gone]));
+        // An empty list is no undo at all.
+        assert!(!recycle(HWND::default(), &[]));
+    }
     use crate::settings::ThemeChoice;
     use crate::theme::{self, Rgb, SysColors};
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_plain_ok_stands_for_the_choice_that_isnt_cancel() {
+        use crate::model::{leave_prompt, Leave};
+        // "Stop converting and close?" lists Cancel first: OK still stops.
+        let p = leave_prompt(1, Leave::Close).unwrap();
+        let k = ok_choice(&p).unwrap();
+        assert_eq!(p.buttons[k], PromptButton::Stop(Leave::Close));
+        let only_cancel = Prompt {
+            buttons: vec![PromptButton::Cancel],
+            ..p
+        };
+        assert_eq!(ok_choice(&only_cancel), None);
+    }
 
     #[test]
     fn notepad_is_named_by_its_full_path_in_the_system_folder() {

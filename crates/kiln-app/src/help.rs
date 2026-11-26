@@ -12,6 +12,11 @@ pub const TITLE: &str = "Help";
 /// Its two sections' headings.
 pub const CONVERT_FILES: &str = "Convert files";
 pub const SHORTCUTS: &str = "Shortcuts";
+pub const DRAG_WHEEL: &str = "Drag-wheel";
+
+/// The Drag-wheel section (S-7): where to turn it on, and what comes with
+/// it, since nothing else tells a new user it is there.
+const DRAG_WHEEL_NOTE: &str = "Turn on the drag-wheel in Settings to pick a format while you drag files from anywhere in Windows. Kiln then starts with Windows, and closing its window leaves it in the notification area.";
 
 /// Tooltips for the controls drawn as icons, and for the buttons with a
 /// shortcut, each naming its shortcut.
@@ -45,11 +50,11 @@ fn line(keys: impl Into<String>, what: impl Into<String>) -> HelpLine {
 
 /// Convert files, when the new file is saved next to the original: the
 /// mock's words.
-const CONVERT_BESIDE: &str = "Drop files on the window, or choose Add files, then pick a format. The new file is saved next to the original.";
+const CONVERT_BESIDE: &str = "Drop files on the window, or choose Add files: they are selected, and you pick a format in the side pane or with Convert. The new file is saved next to the original.";
 
 /// Convert files, when the new file is saved in the folder chosen in
 /// Settings.
-const CONVERT_CHOSEN: &str = "Drop files on the window, or choose Add files, then pick a format. The new file is saved in the folder chosen in Settings.";
+const CONVERT_CHOSEN: &str = "Drop files on the window, or choose Add files: they are selected, and you pick a format in the side pane or with Convert. The new file is saved in the folder chosen in Settings.";
 
 /// Where results go, as Help explains it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,10 +85,15 @@ impl Results {
 pub fn help_content(results: Results) -> Vec<HelpSection> {
     let tools_key = MenuItem::Wheel(WheelKind::Tools).parts().1;
     let shortcuts = [
-        Some(line("Enter", "Convert the selected files")),
+        Some(line("Enter", "Formats for the selected files")),
+        Some(line("Space", "Cancel the selected file while it converts")),
         Some(line("Delete", "Remove from the list")),
         Some(line(tools_key, "Tools for the selected files")),
+        Some(line("Shift+F10", "Open the menu, as the Menu key does")),
+        Some(line("Ctrl+A", "Select every file")),
+        Some(line("Esc", "Clear the selection")),
         Some(line("Ctrl+O", "Add files")),
+        Some(line("Ctrl+V", "Add files you copied")),
         Some(line("Ctrl+Z", "Undo remove")),
         Some(line("Ctrl+, (comma)", "Settings")),
         Some(line("F1", "Help")),
@@ -102,6 +112,10 @@ pub fn help_content(results: Results) -> Vec<HelpSection> {
         HelpSection {
             title: SHORTCUTS,
             lines: shortcuts.into_iter().flatten().collect(),
+        },
+        HelpSection {
+            title: DRAG_WHEEL,
+            lines: vec![line("", DRAG_WHEEL_NOTE)],
         },
     ]
 }
@@ -240,21 +254,26 @@ mod tests {
     fn help_is_convert_files_then_shortcuts_as_the_mock_has_it() {
         let h = help_content(Results::Beside);
         let titles: Vec<_> = h.iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["Convert files", "Shortcuts"]);
+        assert_eq!(titles, ["Convert files", "Shortcuts", "Drag-wheel"]);
+        // The drag-wheel is said where a new user looks (S-7).
+        assert!(find(&h, DRAG_WHEEL).lines[0]
+            .what
+            .starts_with("Turn on the drag-wheel in Settings"));
         assert_eq!(
             find(&h, CONVERT_FILES).lines,
             [line(
                 "",
-                "Drop files on the window, or choose Add files, then pick a format. The new file is saved next to the original."
+                "Drop files on the window, or choose Add files: they are selected, and you pick a format in the side pane or with Convert. The new file is saved next to the original."
             )]
         );
-        // The shortcuts start with Enter and Delete.
+        // The shortcuts start with Enter, then Space, which the footer
+        // names while a selected file converts.
         let shortcuts = find(&h, SHORTCUTS);
         assert_eq!(
             shortcuts.lines[..2],
             [
-                line("Enter", "Convert the selected files"),
-                line("Delete", "Remove from the list"),
+                line("Enter", "Formats for the selected files"),
+                line("Space", "Cancel the selected file while it converts"),
             ]
         );
     }
@@ -266,9 +285,14 @@ mod tests {
             keys_of(find(&h, SHORTCUTS)),
             [
                 "Enter",
+                "Space",
                 "Delete",
                 "Ctrl+Enter",
+                "Shift+F10",
+                "Ctrl+A",
+                "Esc",
                 "Ctrl+O",
+                "Ctrl+V",
                 "Ctrl+Z",
                 "Ctrl+, (comma)",
                 "F1",
@@ -379,7 +403,8 @@ mod tests {
             // Heading, the note; heading, then keys beside what for each
             // shortcut; then the link.
             let shortcuts = h[1].lines.len();
-            assert_eq!(placed.len(), 2 + 1 + 2 * shortcuts + 1);
+            // Then the Drag-wheel heading and its note.
+            assert_eq!(placed.len(), 2 + 1 + 2 * shortcuts + 2 + 1);
             assert!(matches!(placed[0], Placed::Heading("Convert files", _)));
             assert!(matches!(placed[2], Placed::Heading("Shortcuts", _)));
             let Some(Placed::Link(link)) = placed.last() else {

@@ -22,8 +22,10 @@ pub const PAGE: &str = "https://github.com/chancrisp";
 pub const LINK_HELP: &str = "Opens github.com/chancrisp";
 /// What the status says when the page didn't open.
 pub const DIDNT_OPEN: &str = "Couldn't open the page.";
-/// The words before the link, as a screen reader reads them.
-pub const LEAD: &str = "Made with \u{2764}\u{FE0F} by";
+/// The words before the link, as a screen reader reads them (P-7): "Made
+/// with love by", so Narrator doesn't read the heart as "red heart". The
+/// line on screen keeps its heart.
+pub const LEAD: &str = "Made with love by";
 
 /// The credit's line: one Caption line centred in a box this tall, which
 /// is also how tall the link is to point at.
@@ -148,7 +150,7 @@ mod tests {
             "Made with ❤️ by Chandler Crisp"
         );
         assert_eq!(PAGE, "https://github.com/chancrisp");
-        assert_eq!(LEAD, "Made with ❤️ by");
+        assert_eq!(LEAD, "Made with love by");
     }
 
     #[test]

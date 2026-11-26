@@ -122,7 +122,6 @@ pub(super) struct Draw<'a> {
     /// What the wheel draws with on this target.
     pub(super) wheel: &'a RefCell<WheelResources>,
     pub(super) text: &'a Text,
-    pub(super) round: &'a ID2D1StrokeStyle,
     pub(super) dash: &'a ID2D1StrokeStyle,
     /// Kiln's mark, as an outline.
     pub(super) mark: &'a ID2D1PathGeometry,
@@ -315,24 +314,6 @@ impl Draw<'_> {
         let result = f();
         unsafe { self.rt.PopLayer() };
         result
-    }
-
-    /// Kiln's mark at `scale` (from its 24-unit grid), its top left at
-    /// `(x, y)`, its line `line` DIPs wide whatever the scale.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn mark_lined(&self, x: f32, y: f32, scale: f32, line: f32, c: Rgb, a: f32) {
-        let base = self.base.get();
-        // SAFETY: plain draws on this thread's render target, in a
-        // BeginDraw, of a geometry made with its factory.
-        unsafe {
-            self.rt
-                .SetTransform(&compose(&scale_at(scale, x, y), &base));
-            // The stroke is drawn under the scale, so it's given in the
-            // mark's own units.
-            self.rt
-                .DrawGeometry(self.mark, self.paint(c, a), line / scale, self.round);
-            self.rt.SetTransform(&base);
-        }
     }
 
     /// Glyph `code` of Segoe Fluent Icons (or MDL2 Assets), `size` DIPs,

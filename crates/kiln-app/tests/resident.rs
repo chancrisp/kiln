@@ -335,8 +335,8 @@ impl TestKiln {
     }
 
     /// Convert the one listed file to its suggested format, through UI
-    /// Automation, as Narrator would: the footer's Convert, in a window wide
-    /// enough for the side pane, converts at once.
+    /// Automation, as Narrator would: the side pane's first format row, in
+    /// a window wide enough for the pane, converts at once.
     fn start_converting(&self) -> Ui {
         let ui = Ui::new(self.hwnd);
         let row = ui.wait_for_row().expect("the file is listed");
@@ -360,11 +360,12 @@ impl TestKiln {
             if started() {
                 return true;
             }
-            if let Some(e) = ui.find("ConvertButton") {
+            if let Some(e) = ui.find("InspectorControl(Target(0))") {
                 ui.invoke(&e);
             }
-            std::thread::sleep(Duration::from_millis(600));
-            started()
+            // A press that started the job shows soon; only one that came
+            // too early is made again, or a slow start converts twice.
+            wait_until(Duration::from_secs(3), started)
         });
         assert!(ok, "Convert never started a job: {:?}", ui.row_text());
         ui

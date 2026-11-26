@@ -5,13 +5,10 @@
 
 use super::*;
 use crate::controls::{ButtonKind, Lit};
-use crate::layout::Rect;
+use crate::layout::{kit, Rect};
 use crate::theme::fluent::{radius, FluentPalette};
 use crate::win::surfaces::{ToolPart, ToolStop, ToolView};
 use crate::win::text::{Ramp, Style};
-
-/// What an empty Custom size box shows.
-const CUSTOM_HINT: &str = "e.g. 5";
 
 impl Draw<'_> {
     /// The dialog over the smoke that quiets the window beneath it,
@@ -84,7 +81,7 @@ impl Draw<'_> {
                 self.text_box(
                     &b,
                     d.custom(),
-                    Some(CUSTOM_HINT),
+                    Some(&d.custom_example()),
                     focused,
                     lit(ToolPart::Custom),
                     f,
@@ -94,13 +91,13 @@ impl Draw<'_> {
             if let (Some(hint), Some(r)) = (d.hint(), l.hint) {
                 self.styled(hint, caption, &r, f.text_secondary)?;
             }
-            if let (Some((bold, detail)), Some((card, br, dr))) = (&v.estimate, l.card) {
-                self.tint(&card, radius::CONTROL, f.card.mica);
-                self.stroke(&card, radius::CONTROL, f.card_stroke);
-                self.styled(bold, Style::new(Ramp::BodyStrong), &br, f.text)?;
-                if !detail.is_empty() {
-                    self.styled(detail, caption.wrapping(), &dr, f.text_secondary)?;
-                }
+            if let (Some((bold, detail)), Some((card, size, detail_r))) = (&v.estimate, l.card) {
+                let parts = kit::ResultCard {
+                    card,
+                    size,
+                    detail: detail_r,
+                };
+                self.result_card(&parts, bold, detail, false, f)?;
             }
             if let (Some(e), Some(s)) = (l.expander, d.smaller()) {
                 let deg = if s.more.open { 180.0 } else { 0.0 };
@@ -129,6 +126,8 @@ impl Draw<'_> {
             }
             Ok(())
         })?;
+        // Scrolled, the cut at the top has the band's divider.
+        self.dialog_scroll_rule(&l.frame, l.scroll, f);
         // The rings after the content's clip closes: a full-width control's
         // ring has its sides.
         self.dialog_rings(&l.frame.content, &rings, f)?;

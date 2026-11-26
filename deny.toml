@@ -19,6 +19,8 @@ allow = [
     "Zlib",
     "Unlicense",
     "Unicode-3.0",
+    "ISC",
+    "Apache-2.0 WITH LLVM-exception",
 ]
 
 [licenses.private]
@@ -26,9 +28,37 @@ ignore = true
 
 [bans]
 multiple-versions = "allow"
+# Kiln's document engine never touches the network, so no crate that does
+# may enter the build.
+deny = [
+    { crate = "reqwest" },
+    { crate = "ureq" },
+    { crate = "hyper" },
+    { crate = "curl" },
+    { crate = "isahc" },
+    { crate = "attohttpc" },
+    { crate = "surf" },
+    { crate = "native-tls" },
+    { crate = "rustls" },
+    { crate = "openssl" },
+]
 
 [advisories]
-ignore = []
+ignore = [
+    # zip 5.1.1: these four are all about `extract`, which Kiln never calls (it
+    # reads entries into memory by name). Upgrade to zip 9 is planned after 0.1.0.
+    { id = "RUSTSEC-2026-0367", reason = "zip extract() is never called; upgrade to zip 9 planned after 0.1.0" },
+    { id = "RUSTSEC-2026-0368", reason = "zip extract() is never called; upgrade to zip 9 planned after 0.1.0" },
+    { id = "RUSTSEC-2026-0369", reason = "zip extract() is never called; upgrade to zip 9 planned after 0.1.0" },
+    { id = "RUSTSEC-2026-0429", reason = "zip extract() is never called; upgrade to zip 9 planned after 0.1.0" },
+    # zip 5.1.1, built with the deflate feature only: the next three are in code that is not compiled in or that Kiln never calls.
+    { id = "RUSTSEC-2026-0545", reason = "zip's AES entries need its aes-crypto feature, which Kiln does not enable, and Kiln calls no decrypting read; upgrade to zip 9 planned after 0.1.0" },
+    { id = "RUSTSEC-2026-0547", reason = "the Shrink, Reduce and Implode decoders need zip's legacy-zip feature, which Kiln does not enable; upgrade to zip 9 planned after 0.1.0" },
+    { id = "RUSTSEC-2026-0548", reason = "ZipStreamReader and read_zipfile_from_stream are never called; Kiln reads entries by their central-directory names through ZipArchive; upgrade to zip 9 planned after 0.1.0" },
+    # Unmaintained, reached through Typst; no known vulnerability.
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained, reached through Typst; no known vulnerability" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, reached through Typst; no known vulnerability" },
+]
 
 [sources]
 unknown-registry = "deny"

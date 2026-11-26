@@ -48,7 +48,7 @@ use super::info::{self, Hdr, VideoCodec, VideoInfo};
 use super::packet::{
     rescale, AudioParams, Packet, StatedColour, StreamCodec, StreamSpec, VideoParams,
 };
-use crate::error::{MediaError, Result};
+use crate::error::{MediaError, Result, Stall};
 use crate::mf::d3d::D3d;
 use crate::mp4read::{be16, be32, be64, boxes, child, timescale};
 use crate::{mkvread, mp4read};
@@ -124,6 +124,17 @@ impl Luma {
         let w = self.width as usize;
         &self.samples[y as usize * w..(y as usize + 1) * w]
     }
+}
+
+/// How many reads in a row that give nothing (stream ticks, empty
+/// samples) a source reader is given before it counts as broken.
+const READ_PATIENCE: u32 = 10_000;
+
+/// What a source reader that stopped giving anything says.
+fn stopped_giving() -> MediaError {
+    MediaError::Read(std::io::Error::other(
+        "Windows' video reader stopped giving anything from this file.",
+    ))
 }
 
 fn damaged() -> MediaError {
@@ -463,6 +474,22 @@ fn track_data_end(trak: &[u8]) -> Option<u64> {
                 return Some(end);
             };
             let mut at = start;
+            if each != 0 {
+                // One size for every sample: the chunk's end in one step,
+                // so a damaged run of billions isn't walked sample by sample.
+                let left = count.saturating_sub(sample);
+                let n = (per as usize).min(left);
+                let Some(next) = each.checked_mul(n as u64).and_then(|b| at.checked_add(b)) else {
+                    return Some(end.max(at));
+                };
+                at = next;
+                end = end.max(at);
+                sample += n;
+                if n < per as usize {
+                    return Some(end);
+                }
+                continue;
+            }
             for _ in 0..per {
                 let Some(next) = size(sample).and_then(|n| at.checked_add(n)) else {
                     return Some(end.max(at));
@@ -2576,6 +2603,7 @@ mod win {
                 ));
             }
             com::com();
+            let mut stall = Stall::new(READ_PATIENCE);
             loop {
                 let video_ended = self.lanes[0].ended;
                 let sound_ended = self.lanes.get(1).is_none_or(|l| l.ended);
@@ -2599,7 +2627,9 @@ mod win {
                     Some(true) => self.video.pop(),
                     Some(false) => self.sound.pop_front(),
                     None => {
+                        let before = self.read_state();
                         self.read_one()?;
+                        stall.turn(self.read_state() != before, stopped_giving)?;
                         continue;
                     }
                 };
@@ -2608,6 +2638,13 @@ mod win {
                     return Ok(Some(p));
                 }
             }
+        }
+
+        /// How much the queues hold and which streams have ended: a read
+        /// that changes none of it got nothing.
+        fn read_state(&self) -> (usize, usize, Vec<bool>) {
+            let ended = self.lanes.iter().map(|l| l.ended).collect();
+            (self.video.len(), self.sound.len(), ended)
         }
 
         /// Reads one sample from any stream into the queues.
@@ -2716,6 +2753,7 @@ mod win {
                 ));
             }
             com::com();
+            let mut stall = Stall::new(READ_PATIENCE);
             loop {
                 if let Some((s, pts, duration)) = self.timed.pop_front() {
                     if pts.saturating_add(duration.max(1)) <= self.lanes[0].start {
@@ -2759,6 +2797,13 @@ mod win {
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     self.lanes[0].ended = true;
                 }
+                // Stream ticks and empty answers give nothing; a reader that
+                // gives only those is broken.
+                let changed = flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0;
+                stall.turn(
+                    sample.is_some() || self.lanes[0].ended || changed,
+                    stopped_giving,
+                )?;
                 if let Some(s) = sample {
                     let (pts, duration) = self.lanes[0].times(&s);
                     match &mut self.clock {

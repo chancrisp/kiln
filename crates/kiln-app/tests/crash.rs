@@ -382,11 +382,14 @@ impl TestKiln {
             if !self.held().is_empty() {
                 return true;
             }
-            if let Some(e) = ui.find("ConvertButton") {
+            // The side pane's first format row converts at once.
+            if let Some(e) = ui.find("InspectorControl(Target(0))") {
                 ui.invoke(&e);
             }
-            std::thread::sleep(Duration::from_millis(600));
-            !self.held().is_empty()
+            // A press that started the job holds a result soon; only one
+            // that came too early is made again, or a slow start converts
+            // twice.
+            wait_until(Duration::from_secs(3), || !self.held().is_empty())
         });
         assert!(ok, "Convert never made a result");
         // Whole, not just begun: `job::place` makes an empty placeholder

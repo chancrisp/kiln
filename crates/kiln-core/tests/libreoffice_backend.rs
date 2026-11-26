@@ -48,12 +48,28 @@ fn legacy_word_becomes_docx_with_its_table() {
 
 #[test]
 fn spreadsheets_keep_their_cells() {
+    // XLS is read by LibreOffice when it is installed; Kiln's own engine
+    // reads the other two (and XLS when LibreOffice is not there).
     for from in ["xlsx", "xls", "ods"] {
         let (dir, input) = stage(&sample_for(from));
         let out = Kiln::new().convert(&input, "csv", &options(&dir)).unwrap();
         assert_output(&out, "csv");
         let text = fs::read_to_string(&out).unwrap();
+        let text = text.trim_start_matches('\u{feff}');
         assert!(text.starts_with("Cone,Temperature,Glaze"), "{from}: {text}");
+    }
+}
+
+#[test]
+fn xlsx_and_ods_go_into_each_other_through_libreoffice() {
+    if !libreoffice("xlsx_and_ods_go_into_each_other_through_libreoffice") {
+        return;
+    }
+    for (from, to) in [("xlsx", "ods"), ("ods", "xlsx")] {
+        let (dir, input) = stage(&sample_for(from));
+        let out = Kiln::new().convert(&input, to, &options(&dir)).unwrap();
+        assert_output(&out, to);
+        assert!(files_in(&dir.path().join("work")).is_empty(), "{from}");
     }
 }
 
@@ -86,7 +102,9 @@ fn outputs_never_replace_existing_files() {
 
 #[test]
 fn missing_libreoffice_says_where_to_get_it() {
-    let (dir, input) = stage(&sample_for("xlsx"));
+    // A Word 97 file's PDF is LibreOffice's alone; Kiln's own engine takes
+    // the types it reads, so a DOCX would not need LibreOffice.
+    let (dir, input) = stage(&sample_for("doc"));
     let opts = Options {
         engines: Engines {
             libreoffice: Some(dir.path().join("nowhere").join("soffice.exe")),
@@ -99,7 +117,7 @@ fn missing_libreoffice_says_where_to_get_it() {
         err.to_string(),
         "LibreOffice isn't installed. Get it from Settings > Helper apps."
     );
-    assert_eq!(files_in(dir.path()), ["sample.xlsx", "work"]);
+    assert_eq!(files_in(dir.path()), ["sample.doc", "work"]);
     assert!(files_in(&dir.path().join("work")).is_empty());
 }
 
@@ -172,8 +190,10 @@ fn pdf_text(pdf: &Path, temp: &tempfile::TempDir) -> String {
 /// The cells of a CSV file Kiln wrote: one list per line, split at commas
 /// (the cells in these tests hold none).
 fn cells(csv: &Path) -> Vec<Vec<String>> {
+    // Kiln's engine starts a CSV file with a byte order mark.
     fs::read_to_string(csv)
         .unwrap()
+        .trim_start_matches('\u{feff}')
         .lines()
         .map(|line| line.split(',').map(str::to_owned).collect())
         .collect()
@@ -188,9 +208,6 @@ fn rows(rows: &[&[&str]]) -> Vec<Vec<String>> {
 
 #[test]
 fn every_sheet_becomes_a_csv() {
-    if !libreoffice("every_sheet_becomes_a_csv") {
-        return;
-    }
     // Two sheets, Sales and Notes, in a book called book.xlsx.
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("book.xlsx");
@@ -204,21 +221,21 @@ fn every_sheet_becomes_a_csv() {
             &CancelToken::new(),
         )
         .unwrap();
-    // In the order of the sheets' names.
+    // In the order of the sheets in the book.
     assert_eq!(
         outputs,
         [
-            dir.path().join("book-Notes.csv"),
-            dir.path().join("book-Sales.csv")
+            dir.path().join("book-Sales.csv"),
+            dir.path().join("book-Notes.csv")
         ]
     );
     assert_eq!(
         cells(&outputs[0]),
-        rows(&[&["Note"], &["Count the plums again"]])
+        rows(&[&["Item", "Quantity"], &["Plums", "12"], &["Pears", "7"]])
     );
     assert_eq!(
         cells(&outputs[1]),
-        rows(&[&["Item", "Quantity"], &["Plums", "12"], &["Pears", "7"]])
+        rows(&[&["Note"], &["Count the plums again"]])
     );
     assert_eq!(
         files_in(dir.path()),
@@ -229,11 +246,7 @@ fn every_sheet_becomes_a_csv() {
 
 #[test]
 fn a_book_with_dots_and_accents_in_its_name_keeps_them_in_each_csv() {
-    if !libreoffice("a_book_with_dots_and_accents_in_its_name_keeps_them_in_each_csv") {
-        return;
-    }
-    // LibreOffice puts the book's whole stem in front of each sheet's name,
-    // and Kiln takes exactly that off again to find the name.
+    // Each file is named after the book's whole stem and its sheet.
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("Ana María's book v1.2.xlsx");
     fs::copy(fixture("two-sheets.xlsx"), &input).unwrap();
@@ -249,21 +262,18 @@ fn a_book_with_dots_and_accents_in_its_name_keeps_them_in_each_csv() {
     assert_eq!(
         outputs,
         [
-            dir.path().join("Ana María's book v1.2-Notes.csv"),
-            dir.path().join("Ana María's book v1.2-Sales.csv")
+            dir.path().join("Ana María's book v1.2-Sales.csv"),
+            dir.path().join("Ana María's book v1.2-Notes.csv")
         ]
     );
     assert_eq!(
-        cells(&outputs[0]),
+        cells(&outputs[1]),
         rows(&[&["Note"], &["Count the plums again"]])
     );
 }
 
 #[test]
 fn a_one_sheet_book_is_one_csv_named_as_before() {
-    if !libreoffice("a_one_sheet_book_is_one_csv_named_as_before") {
-        return;
-    }
     for from in ["xlsx", "xls", "ods"] {
         let (dir, input) = stage(&sample_for(from));
         let outputs = Kiln::new()

@@ -57,6 +57,27 @@ impl Shrink {
         }
     }
 
+    /// The presets for files whose largest is `largest` bytes (S-5): the
+    /// kind's own, or, where even its first would do nothing, the three
+    /// largest steps of [`SMALL_STEPS`] that make the file clearly smaller,
+    /// so a 75 KB photo is offered 10, 20 and 50 KB. A file too small for
+    /// three keeps the kind's own, every one disabled, and Custom.
+    pub fn presets_for(self, largest: u64) -> [Preset; 3] {
+        let own = self.presets();
+        if own[0].bytes < largest {
+            return own;
+        }
+        let fits: Vec<Preset> = SMALL_STEPS
+            .iter()
+            .copied()
+            .filter(|p| u128::from(p.bytes) * 10 < u128::from(largest) * 8)
+            .collect();
+        match fits.as_slice() {
+            [.., a, b, c] => [*a, *b, *c],
+            _ => own,
+        }
+    }
+
     /// The lines under More options: none for a PDF.
     pub fn more_lines(self) -> &'static [MoreLine] {
         match self {
@@ -67,6 +88,20 @@ impl Shrink {
     }
 }
 
+/// The steps a small file's presets are taken from, smallest first: each
+/// of them is offered only where it is under 80% of the file.
+pub const SMALL_STEPS: [Preset; 9] = [
+    Preset::plain(10_000, "10 KB"),
+    Preset::plain(20_000, "20 KB"),
+    Preset::plain(50_000, "50 KB"),
+    Preset::plain(100_000, "100 KB"),
+    Preset::plain(200_000, "200 KB"),
+    Preset::plain(500_000, "500 KB"),
+    Preset::plain(1_000_000, "1 MB"),
+    Preset::plain(2_000_000, "2 MB"),
+    Preset::plain(5_000_000, "5 MB"),
+];
+
 /// One Max size preset: its size, its label, and what it is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preset {
@@ -75,8 +110,73 @@ pub struct Preset {
     pub note: Option<&'static str>,
 }
 
-/// What Custom says under its box while it is empty.
+impl Preset {
+    /// A preset with no note.
+    const fn plain(bytes: u64, label: &'static str) -> Self {
+        Preset {
+            bytes,
+            label,
+            note: None,
+        }
+    }
+}
+
+/// What Custom says under its box while it is empty, for sizes in MB.
 pub const TYPE_A_SIZE: &str = "Type a size in MB.";
+/// The same, for sizes in KB.
+pub const TYPE_A_SIZE_KB: &str = "Type a size in KB.";
+
+/// The unit Custom's size is typed in: KB when a file is under 1 MB, so
+/// a small photo's useful sizes are whole numbers, else MB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeUnit {
+    Kb,
+    Mb,
+}
+
+impl SizeUnit {
+    /// The unit for files whose smallest is `smallest` bytes.
+    pub fn for_smallest(smallest: u64) -> SizeUnit {
+        if smallest < 1_000_000 {
+            SizeUnit::Kb
+        } else {
+            SizeUnit::Mb
+        }
+    }
+
+    /// Bytes in one, decimal, as the app counts.
+    pub fn bytes(self) -> f64 {
+        match self {
+            SizeUnit::Kb => 1_000.0,
+            SizeUnit::Mb => 1_000_000.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SizeUnit::Kb => "KB",
+            SizeUnit::Mb => "MB",
+        }
+    }
+}
+
+/// An example for an empty Custom box: about half of `whole`, rounded
+/// down to its first digit ("e.g. 30" for 75, "e.g. 0.6" for 1.3), so the
+/// example is a size that would do something. `None` for nothing.
+pub fn example_under(whole: f64) -> Option<String> {
+    let half = whole / 2.0;
+    if !(half.is_finite() && half > 0.0) {
+        return None;
+    }
+    let mag = 10f64.powi(half.log10().floor() as i32);
+    let first = (half / mag).floor() * mag;
+    let places = if mag >= 1.0 {
+        0
+    } else {
+        (-mag.log10()).round() as usize
+    };
+    Some(format!("e.g. {first:.places$}"))
+}
 
 /// What a choice that would do nothing says beside it.
 pub const ALREADY: &str = "Already smaller than this";
@@ -132,7 +232,7 @@ impl MoreLine {
     pub fn label(self) -> &'static str {
         match self {
             MoreLine::PictureSize => "Largest video size",
-            MoreLine::Sound => "Sound",
+            MoreLine::Sound => "Keep sound",
             MoreLine::Resize => "Resize",
             MoreLine::RemoveLocation => "Remove location data",
         }
@@ -172,7 +272,8 @@ impl Saving {
         }
     }
 
-    fn line(self, several: bool) -> &'static str {
+    /// The result card's words for where the result goes.
+    pub fn line(self, several: bool) -> &'static str {
         match (self, several) {
             (Saving::NextToOriginal, false) => "Saved next to the original.",
             (Saving::NextToOriginal, true) => "Saved next to the originals.",
@@ -183,6 +284,16 @@ impl Saving {
 
 /// Largest video size's choices: Keep, then 1080p, 720p and 480p.
 pub const PICTURE_LINES: [Option<u32>; 4] = [None, Some(1080), Some(720), Some(480)];
+/// A `w` x `h` picture with its longest side brought down to `side`, as
+/// Resize makes it: the shape kept, never made larger.
+pub fn resized(w: u32, h: u32, side: u32) -> (u32, u32) {
+    if w.max(h) <= side {
+        return (w, h);
+    }
+    let (nw, nh) = kiln_core::quality::scaled(w, h, Some(side), false);
+    (nw.max(1), nh.max(1))
+}
+
 /// Resize's long sides, largest first, in the dialog and under More
 /// options.
 pub const LONG_SIDES: [u32; 4] = [3840, 2560, 1920, 1280];
@@ -201,8 +312,14 @@ pub fn size_words(bytes: u64) -> String {
 /// A Custom size typed in MB, "2.5", in bytes (decimal, as the app
 /// counts); `None` for nothing, a lone point, or 0.
 pub fn custom_bytes(text: &str) -> Option<u64> {
-    let mb: f64 = text.trim().parse().ok()?;
-    let bytes = (mb * 1_000_000.0).round();
+    custom_bytes_in(text, SizeUnit::Mb)
+}
+
+/// A Custom size typed in `unit`, in bytes; `None` for nothing, a lone
+/// point, or 0.
+pub fn custom_bytes_in(text: &str, unit: SizeUnit) -> Option<u64> {
+    let n: f64 = text.trim().parse().ok()?;
+    let bytes = (n * unit.bytes()).round();
     (bytes.is_finite() && bytes >= 1.0).then_some(bytes as u64)
 }
 
@@ -279,13 +396,18 @@ fn sub_line(files: &[File], fact: impl Fn(&File) -> String, keeps: String) -> St
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmallerDialog {
     pub shrink: Shrink,
+    /// The three Max size presets, as the files' size calls for.
+    /// Boxed: the dialog is one of `ToolDialog`'s variants.
+    pub presets: Box<[Preset; 3]>,
     pub files: Vec<File>,
     /// The three presets, then Custom.
     pub radios: Radios,
     /// Which presets would do nothing: at or above every file's size.
     pub disabled: [bool; 3],
-    /// Custom's size in MB.
+    /// Custom's size, in `unit`.
     pub custom: TextBoxState,
+    /// What Custom's size is typed in, from the smallest file.
+    pub unit: SizeUnit,
     pub more: Expander,
     /// Largest video size, over `picture_choices`.
     pub picture: ComboState,
@@ -308,9 +430,16 @@ impl SmallerDialog {
             return None;
         }
         let largest = files.iter().map(|f| f.bytes).max().unwrap_or(0);
-        let disabled = shrink.presets().map(|p| p.bytes >= largest);
-        // The second preset, else the first, else Custom.
-        let picked = [1, 0].into_iter().find(|&i| !disabled[i]).unwrap_or(3);
+        let presets = shrink.presets_for(largest);
+        let disabled = presets.map(|p| p.bytes >= largest);
+        // The second preset, else the first, else Custom. A small file's
+        // steps start on the largest of them, the gentlest change.
+        let order = if presets == shrink.presets() {
+            [1, 0]
+        } else {
+            [2, 1]
+        };
+        let picked = order.into_iter().find(|&i| !disabled[i]).unwrap_or(3);
         // A smaller picture is offered where it is smaller than a file's.
         let short = files
             .iter()
@@ -347,12 +476,15 @@ impl SmallerDialog {
                     .map(Some),
             )
             .collect();
+        let unit = SizeUnit::for_smallest(files.iter().map(|f| f.bytes).min().unwrap_or(0));
         Some(SmallerDialog {
             shrink,
+            presets: Box::new(presets),
             files,
             radios: Radios::new(4, Some(picked)),
             disabled,
             custom: TextBoxState::size("", CUSTOM_LEN),
+            unit,
             more: Expander::default(),
             picture: ComboState::new(picture_choices.len(), picture_at),
             picture_choices,
@@ -377,9 +509,16 @@ impl SmallerDialog {
     /// Custom holds no size.
     pub fn max_bytes(&self) -> Option<u64> {
         match self.radios.selected? {
-            i @ 0..=2 => Some(self.shrink.presets()[i].bytes),
-            _ => custom_bytes(self.custom.text()),
+            i @ 0..=2 => Some(self.presets[i].bytes),
+            _ => custom_bytes_in(self.custom.text(), self.unit),
         }
+    }
+
+    /// What Custom's empty box shows: a size in its unit that would make
+    /// the smallest file smaller.
+    pub fn custom_example(&self) -> String {
+        let smallest = self.files.iter().map(|f| f.bytes).min().unwrap_or(0);
+        example_under(smallest as f64 / self.unit.bytes()).unwrap_or_else(|| "e.g. 5".to_owned())
     }
 
     /// Whether Custom is picked, and its box shows.
@@ -507,13 +646,17 @@ impl SmallerDialog {
         if self.disabled.get(i).copied().unwrap_or(false) {
             return Some(ALREADY);
         }
-        self.shrink.presets().get(i).and_then(|p| p.note)
+        self.presets.get(i).and_then(|p| p.note)
     }
 
     /// What Custom asks while its box is empty: plain words under the
     /// box, in no card, since it is a hint and not an estimate.
     pub fn hint(&self) -> Option<&'static str> {
-        (self.custom_picked() && self.max_bytes().is_none()).then_some(TYPE_A_SIZE)
+        let words = match self.unit {
+            SizeUnit::Kb => TYPE_A_SIZE_KB,
+            SizeUnit::Mb => TYPE_A_SIZE,
+        };
+        (self.custom_picked() && self.max_bytes().is_none()).then_some(words)
     }
 
     /// The estimate card's two lines: the size in bold, then the picture
@@ -545,7 +688,7 @@ impl SmallerDialog {
         };
         match self.estimate() {
             None | Some(Estimate::Working) => ("Working out the size…".to_owned(), detail),
-            Some(Estimate::About(n)) => (format!("About {}", size_words(*n)), detail),
+            Some(Estimate::About(n)) => (format!("About {}", about(*n)), detail),
             Some(Estimate::OutOfReach {
                 max_bytes,
                 smallest,
@@ -675,6 +818,42 @@ impl ResizeDialog {
             disabled,
             custom: TextBoxState::new("", CUSTOM_PX_LEN, true),
         })
+    }
+
+    /// What Custom's empty box shows: a long side, in pixels, that would
+    /// make the largest picture smaller.
+    pub fn custom_example(&self) -> String {
+        let long = self
+            .files
+            .iter()
+            .filter_map(|f| f.picture.map(|(w, h)| w.max(h)))
+            .max();
+        long.and_then(|l| example_under(f64::from(l)))
+            .unwrap_or_else(|| "e.g. 1000".to_owned())
+    }
+
+    /// The result card's lines: what the picture becomes, then where it
+    /// is saved. "Becomes 1920 × 1280" for one photo whose size is known,
+    /// "Longest side up to 1920 px" for several or one of unknown size.
+    /// `None` while no long side is asked.
+    pub fn result_lines(&self, saving: Saving) -> Option<(String, String)> {
+        let side = self.long_side()?;
+        let saved = saving.line(self.files.len() > 1).to_owned();
+        let size = match self.files.as_slice() {
+            [one] => one.picture.map(|(w, h)| {
+                let (w2, h2) = resized(w, h, side);
+                if (w2, h2) == (w, h) {
+                    format!("Keeps {w} × {h}")
+                } else {
+                    format!("Becomes {w2} × {h2}")
+                }
+            }),
+            _ => None,
+        };
+        Some((
+            size.unwrap_or_else(|| format!("Longest side up to {side} px")),
+            saved,
+        ))
     }
 
     /// The long side asked; `None` while Custom holds none.
@@ -847,8 +1026,7 @@ impl ToolDialog {
     pub fn labels(&self) -> Vec<&'static str> {
         match self {
             ToolDialog::Smaller(d) => d
-                .shrink
-                .presets()
+                .presets
                 .iter()
                 .map(|p| p.label)
                 .chain(["Custom"])
@@ -942,15 +1120,27 @@ impl ToolDialog {
     /// Custom's unit after its box.
     pub fn unit(&self) -> &'static str {
         match self {
-            ToolDialog::Smaller(_) => "MB",
+            ToolDialog::Smaller(d) => d.unit.label(),
             ToolDialog::Resize(_) => "px",
+        }
+    }
+
+    /// What Custom's box shows while it is empty: an example that fits
+    /// the files.
+    pub fn custom_example(&self) -> String {
+        match self {
+            ToolDialog::Smaller(d) => d.custom_example(),
+            ToolDialog::Resize(d) => d.custom_example(),
         }
     }
 
     /// Custom's box's name for Narrator.
     pub fn custom_name(&self) -> &'static str {
         match self {
-            ToolDialog::Smaller(_) => "Custom size in MB",
+            ToolDialog::Smaller(d) => match d.unit {
+                SizeUnit::Kb => "Custom size in KB",
+                SizeUnit::Mb => "Custom size in MB",
+            },
             ToolDialog::Resize(_) => "Custom longest side in pixels",
         }
     }
@@ -977,12 +1167,14 @@ impl ToolDialog {
         }
     }
 
-    /// The estimate card's lines; Resize has none, and nor has a Custom
-    /// size still to be typed ([`ToolDialog::hint`]).
+    /// The result card's lines (S-3): Make smaller's size, or for Resize
+    /// the picture's new size where there is no size to estimate. None
+    /// while a Custom size is still to be typed.
     pub fn estimate_lines(&self, saving: Saving) -> Option<(String, String)> {
         match self {
             ToolDialog::Smaller(d) if d.hint().is_none() => Some(d.estimate_lines(saving)),
-            _ => None,
+            ToolDialog::Smaller(_) => None,
+            ToolDialog::Resize(d) => d.result_lines(saving),
         }
     }
 
@@ -1217,8 +1409,12 @@ mod tests {
         // Exactly the size is "already smaller" too.
         let d = video(25_000_000);
         assert_eq!(d.disabled, [false, true, true]);
-        // Under every preset: Custom.
+        // Under every preset, a video's are steps under its size (S-5).
         let d = video(4_000_000);
+        assert_eq!(d.presets.map(|p| p.label), ["500 KB", "1 MB", "2 MB"]);
+        assert_eq!(d.radios.selected, Some(2));
+        // Too small for three of them: Custom.
+        let d = video(20_000);
         assert_eq!(d.disabled, [true, true, true]);
         assert_eq!(d.radios.selected, Some(3));
         assert_eq!(d.max_bytes(), None);
@@ -1303,6 +1499,77 @@ mod tests {
             "This file is already smaller than 40 MB."
         );
         assert_eq!(d.wants_estimate(), None);
+    }
+
+    #[test]
+    fn custom_takes_kb_for_a_small_file_with_an_example_that_fits() {
+        // A 75 KB photo: 500 KB, 1 MB and 2 MB would do nothing, so its
+        // presets are steps under it, in KB, the largest picked (S-5).
+        let mut d =
+            SmallerDialog::new(vec![file("small.jpg", 75_000, Some((1600, 1067)))]).unwrap();
+        let t = ToolDialog::Smaller(d.clone());
+        assert_eq!(t.labels(), ["10 KB", "20 KB", "50 KB", "Custom"]);
+        assert_eq!(d.disabled, [false; 3]);
+        assert_eq!(d.max_bytes(), Some(50_000));
+        // A 300 KB photo gets 50, 100 and 200 KB; a 2 MB one its own.
+        let mid = SmallerDialog::new(vec![file("m.jpg", 300_000, None)]).unwrap();
+        assert_eq!(mid.presets.map(|p| p.label), ["50 KB", "100 KB", "200 KB"]);
+        let big = SmallerDialog::new(vec![file("b.jpg", 2_100_000, None)]).unwrap();
+        assert_eq!(big.presets.map(|p| p.label), ["500 KB", "1 MB", "2 MB"]);
+        // A 20 KB file has no three steps under it: Custom it is.
+        let tiny = SmallerDialog::new(vec![file("t.jpg", 20_000, None)]).unwrap();
+        assert!(tiny.custom_picked());
+        // Custom takes KB too.
+        d.radios.selected = Some(3);
+        assert!(d.custom_picked());
+        assert_eq!(d.unit, SizeUnit::Kb);
+        assert_eq!(d.hint(), Some("Type a size in KB."));
+        assert_eq!(d.custom_example(), "e.g. 30");
+        let t = ToolDialog::Smaller(d.clone());
+        assert_eq!((t.unit(), t.custom_name()), ("KB", "Custom size in KB"));
+        for c in "40".chars() {
+            d.custom.key(Press::key(Key::Char(c)));
+        }
+        assert_eq!(d.max_bytes(), Some(40_000));
+        assert!(d.can_run());
+        assert_eq!(custom_bytes_in("12.5", SizeUnit::Kb), Some(12_500));
+        // A file of 1 MB or more keeps MB, with an example under its size.
+        let d = SmallerDialog::new(vec![file("p.jpg", 2_100_000, Some((3000, 2000)))]).unwrap();
+        assert_eq!(
+            (d.unit, d.custom_example().as_str()),
+            (SizeUnit::Mb, "e.g. 1")
+        );
+        let d = video(145_000_000);
+        assert_eq!(d.custom_example(), "e.g. 70");
+        assert_eq!(ToolDialog::Smaller(d).custom_name(), "Custom size in MB");
+        // Several files: the smallest decides, so the example fits each.
+        let d = SmallerDialog::new(vec![
+            file("a.jpg", 3_000_000, Some((3000, 2000))),
+            file("b.jpg", 640_000, Some((1600, 1067))),
+        ])
+        .unwrap();
+        assert_eq!(
+            (d.unit, d.custom_example().as_str()),
+            (SizeUnit::Kb, "e.g. 300")
+        );
+    }
+
+    #[test]
+    fn an_example_is_about_half_rounded_down_to_its_first_digit() {
+        for (whole, said) in [
+            (75.0, "e.g. 30"),
+            (2.1, "e.g. 1"),
+            (1.3, "e.g. 0.6"),
+            (145.0, "e.g. 70"),
+            (3000.0, "e.g. 1000"),
+            (31.0, "e.g. 10"),
+        ] {
+            assert_eq!(example_under(whole).as_deref(), Some(said), "{whole}");
+        }
+        assert_eq!(example_under(0.0), None);
+        // Resize's box gives a long side under the picture's.
+        let r = ResizeDialog::new(vec![file("p.jpg", 2_000_000, Some((3000, 2000)))]).unwrap();
+        assert_eq!(r.custom_example(), "e.g. 1000");
     }
 
     #[test]
@@ -1462,7 +1729,29 @@ mod tests {
         assert_eq!(d.radios.selected, Some(2), "1920 at first");
         assert_eq!(d.tool_options().unwrap().long_side, Some(1920));
         assert_eq!(d.sub_line(), "p.jpg · 4032 × 3024. Keeps JPG.");
-        assert!(t.estimate_lines(Saving::NextToOriginal).is_none());
+        // The result card says what the picture becomes (S-3).
+        assert_eq!(
+            t.estimate_lines(Saving::NextToOriginal),
+            Some((
+                "Becomes 1920 × 1440".to_owned(),
+                "Saved next to the original.".to_owned()
+            ))
+        );
+        // Several photos, or a long side over the picture's own.
+        let two = ResizeDialog::new(vec![
+            file("a.jpg", 1, Some((4032, 3024))),
+            file("b.jpg", 1, Some((800, 600))),
+        ])
+        .unwrap();
+        assert_eq!(
+            two.result_lines(Saving::Folder),
+            Some((
+                "Longest side up to 1920 px".to_owned(),
+                "Saved in the folder chosen in Settings.".to_owned()
+            ))
+        );
+        assert_eq!(resized(800, 600, 1920), (800, 600));
+        assert_eq!(resized(3024, 4032, 1280), (960, 1280));
         assert!(t.more_lines().is_empty());
 
         let heic = ResizeDialog::new(vec![file("p.heic", 2_000_000, Some((4032, 3024)))]).unwrap();

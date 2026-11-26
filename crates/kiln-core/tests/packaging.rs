@@ -1752,7 +1752,10 @@ fn the_msi_shows_the_licence_and_can_open_kiln() {
         "License.rtf",
         "-ext WixToolset.UI.wixext -ext WixToolset.Util.wixext",
         // The RTF is the MSI's; the portable ZIP has LICENSE itself.
-        "Get-ChildItem $stageDir -Exclude kiln.ico, License.rtf | Compress-Archive",
+        "Get-ChildItem $stageDir -Exclude kiln.ico, License.rtf | Copy-Item -Destination $portDir -Recurse",
+        // In a folder of its own inside the ZIP.
+        r#"$portDir = Join-Path $portRoot "Kiln-$version""#,
+        "Compress-Archive -Path $portDir -DestinationPath $zip",
     ] {
         assert!(script.contains(needle), "package.ps1 lacks {needle}");
     }
@@ -1875,7 +1878,9 @@ fn every_readme_picture_is_in_docs_readme() {
         );
         shown.insert(path.trim_start_matches("readme/").to_owned());
     }
-    assert!(shown.len() >= 7, "{} pictures", shown.len());
+    // The main window, the list of formats, Make smaller, Settings and
+    // the themes, since the drag-wheel pictures went with the wheel.
+    assert!(shown.len() >= 5, "{} pictures", shown.len());
     assert!(!readme.contains("docs/screenshots/"));
     for entry in std::fs::read_dir(format!("{root}/docs/readme")).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
@@ -1900,21 +1905,15 @@ fn the_donation_links_are_filled_in_and_no_placeholder_ships() {
         donate.contains("(https://ko-fi.com/chancrisp)"),
         "DONATE.md"
     );
-    assert!(
-        donate.contains("(https://github.com/sponsors/chancrisp)"),
-        "DONATE.md"
-    );
+    // Ko-fi only: chancrisp has no GitHub Sponsors page.
+    assert!(!donate.contains("github.com/sponsors"), "DONATE.md");
     let funding = read(".github/FUNDING.yml");
     let live: Vec<&str> = funding
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    assert_eq!(
-        live,
-        ["github: [chancrisp]", "ko_fi: chancrisp"],
-        "FUNDING.yml"
-    );
+    assert_eq!(live, ["ko_fi: chancrisp"], "FUNDING.yml");
 
     let placeholders = [
         ["KO-FI", "-LINK"].concat(),

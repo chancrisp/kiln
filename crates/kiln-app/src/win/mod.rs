@@ -101,7 +101,7 @@ use crate::theme::{self};
 use crate::tune_sheet::{SheetKind, TuneField};
 use crate::update::UpdateState;
 use crate::ways_in::{self, MenuItem, RowState};
-use crate::wheel::{self, Action, Origin, Picked, Pour, Spot, Wheel, WheelKind};
+use crate::wheel::{self, Action, Origin, Picked, Spot, Wheel, WheelKind};
 use cell::AppCell;
 use channel::{Event, Inbox, Wake, WM_KILN_WAKE};
 use drop::{DragEvent, DragKind, DropTarget};
@@ -345,6 +345,34 @@ fn export_each(
 /// to `progress` as the file, bytes done and bytes in all; cancelled, the
 /// held file stays whole and only Kiln's temp copy goes. Once cancelled,
 /// the files not yet started stay held too.
+/// What a check that couldn't start says.
+const THREAD_REFUSED: &str = "Couldn't start the check. Try again in a moment.";
+
+/// Start `f` on a thread named `name`. When Windows won't make the thread
+/// this is logged and `None`, never a panic: the callers run in the window
+/// procedure.
+fn spawn_named<T: Send + 'static>(
+    name: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<std::thread::JoinHandle<T>> {
+    spawn_with(name, f, |b, f| b.spawn(f))
+}
+
+/// `spawn_named`, with the spawn handed in so a refusal can be tested.
+fn spawn_with<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(
+    name: &str,
+    f: F,
+    spawn: impl FnOnce(std::thread::Builder, F) -> std::io::Result<std::thread::JoinHandle<T>>,
+) -> Option<std::thread::JoinHandle<T>> {
+    match spawn(std::thread::Builder::new().name(name.to_owned()), f) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            log(&format!("couldn't start the {name} thread: {e}"));
+            None
+        }
+    }
+}
+
 fn move_out_with(
     files: Vec<PathBuf>,
     (dest, fallback): (&Dest, Option<&Path>),
@@ -951,6 +979,10 @@ struct App {
     /// The InfoBar at the top of the list, while one shows: its title and
     /// message.
     top_info: Option<(String, String)>,
+    /// While the mixed drop's InfoBar shows, the selection it was said
+    /// for: it stops being true, and goes, once the selection changes or
+    /// a conversion starts (S-2).
+    mixed_for: Option<Vec<usize>>,
     wheel: Option<WheelUi>,
     /// The right-click menu, while it is up.
     row_menu: Option<surfaces::RowMenu>,
@@ -1306,14 +1338,20 @@ impl App {
     }
 
     /// The footer's parts while files are listed (mock screen 2): the
-    /// status, Add files, Save all while results are held, Clear list and
-    /// Convert, wide enough for "Convert N files" when several are selected.
+    /// status, Add files, Save all while results are held, Clear list and,
+    /// only while the side pane is folded, Convert, wide enough for
+    /// "Convert N files" when several are selected. With the pane showing,
+    /// its list is the way to every format and there is no Convert.
     pub(in crate::win) fn footer_row(&self) -> Option<layout::FooterRow> {
         let footer = self.layout().footer?;
-        // The accent button is as wide as "Convert to JPG" needs.
-        let label = self.convert_label();
-        let words = self.renderer.run_width(&label, false).ceil();
-        let convert_w = layout::kit::button_width(words, false).max(layout::CONVERT_ONE);
+        // The accent button is as wide as "Convert 5 files…" needs.
+        let convert_w = if self.inspector_live() {
+            0.0
+        } else {
+            let label = self.convert_label();
+            let words = self.renderer.run_width(&label, false).ceil();
+            layout::kit::button_width(words, false).max(layout::CONVERT_ONE)
+        };
         let row = layout::footer_row_for(&footer, convert_w);
         Some(crate::credit::in_footer(row, self.renderer.credit_widths()))
     }
@@ -1345,8 +1383,7 @@ impl App {
     /// files" for several (UX-05). Never Cancel: the accent doesn't mean
     /// stop.
     fn convert_label(&self) -> String {
-        let to = self.footer_target().map(|(ext, _)| ext);
-        model::convert_label(self.files.selection().len(), to.as_deref())
+        model::convert_label(self.files.selection().len())
     }
 
     /// Where the Undo link is now, while the footer offers it.
@@ -1355,9 +1392,10 @@ impl App {
         layout::undo_link(&self.footer_row()?.status)
     }
 
-    /// The footer's Convert button, while files are listed.
+    /// The footer's Convert button, while files are listed and the side
+    /// pane is folded.
     fn convert_rect(&self) -> Option<layout::Rect> {
-        Some(self.footer_row()?.convert)
+        Some(self.footer_row()?.convert).filter(|r| r.w > 0.0)
     }
 
     /// The footer's Clear list button, while files are listed.
@@ -1691,10 +1729,47 @@ impl App {
         let (w, _) = self.renderer.size_dips();
         let listed = !self.files.is_empty();
         let mut began = self.motion.fold_to(w, listed, now, animations);
+        self.follow_mixed_info();
         began |= self.follow_selection(now, animations);
         began |= self.follow_buttons(now, animations);
         if began {
             self.animate();
+        }
+    }
+
+    /// The mixed drop's InfoBar goes once the selection it spoke of has
+    /// changed (S-2): a file picked from the drop has formats to show.
+    fn follow_mixed_info(&mut self) {
+        let Some(said_for) = &self.mixed_for else {
+            return;
+        };
+        if self.files.selection() != *said_for {
+            self.drop_mixed_info();
+        }
+    }
+
+    /// Show the mixed drop's InfoBar for `n` files, for the selection as
+    /// it is now.
+    pub(in crate::win) fn say_mixed_drop(&mut self, n: usize) {
+        self.set_top_info(Some(ways_in::mixed_drop_info(n)));
+        self.mixed_for = Some(self.files.selection());
+    }
+
+    /// Take the mixed drop's InfoBar away, if it is the one showing or
+    /// the one waiting behind another.
+    pub(in crate::win) fn drop_mixed_info(&mut self) {
+        if self.mixed_for.take().is_none() {
+            return;
+        }
+        let mixed = |i: &Option<(String, String)>| {
+            i.as_ref()
+                .is_some_and(|(_, m)| ways_in::is_mixed_drop_message(m))
+        };
+        if mixed(&self.work.info_after) {
+            self.work.info_after = None;
+        }
+        if mixed(&self.top_info) {
+            self.set_top_info(None);
         }
     }
 
@@ -2124,6 +2199,12 @@ impl App {
         // never removed, it is saved at the next start.
         self.work.redos.drain_held();
         self.work.batches.clear();
+        // The cleared jobs' finishes are never counted (their ids are gone),
+        // so what the finish notice had counted of them goes too, or the
+        // next run's notice would tell of files no longer listed.
+        self.work.tally = (0, 0, 0, None);
+        self.work.tally_saves = model::Saves::default();
+        self.work.notice_row = None;
         self.files.clear();
         self.motion.rows.clear();
         self.notes.clear();
@@ -2133,6 +2214,9 @@ impl App {
         self.set_top_info(None);
         // Walks under way add nothing more; what waited on them runs.
         self.stop_walks();
+        // Nothing runs now: the taskbar button's bar goes, which no late
+        // event of a cleared job would take away.
+        self.sync_taskbar();
         self.invalidate();
     }
 
@@ -2636,7 +2720,8 @@ impl App {
         // A result on its way to where it was meant to go that can't go
         // there goes to Documents\Kiln results.
         let fallback = beside.and_then(|_| held::kiln_results());
-        let thread = std::thread::spawn(move || {
+        let to = folder.clone();
+        let thread = spawn_named("kiln-save", move || {
             let mut pace: Option<(PathBuf, CopyPace)> = None;
             let mut progress = |file: &Path, done: u64, total: u64| {
                 if pace.as_ref().is_none_or(|(f, _)| f != file) {
@@ -2668,11 +2753,18 @@ impl App {
             );
             wake.send(Event::Exported(Exported {
                 id,
-                folder,
+                folder: to,
                 results,
                 cancelled,
             }));
         });
+        // No thread to copy on: nothing moved, so every result stays held
+        // and its row says it couldn't be saved.
+        let Some(thread) = thread else {
+            let results = files.into_iter().map(|f| (f, None)).collect();
+            self.exported(&folder, (results, vec![]), beside);
+            return None;
+        };
         self.exports.insert(
             id,
             Export {
@@ -3088,7 +3180,7 @@ impl App {
         }
         let awaited = self.files.awaited_extensions();
         let wake = self.wake.clone();
-        std::thread::spawn(move || {
+        let started = spawn_named("kiln-extensions", move || {
             let installed = awaited
                 .into_iter()
                 .filter(|name| {
@@ -3098,6 +3190,10 @@ impl App {
                 .collect();
             wake.send(Event::Extensions(ExtensionsLooked { installed }));
         });
+        // No thread to look on: as a look that found nothing new.
+        if started.is_none() {
+            self.on_extensions_looked(ExtensionsLooked { installed: vec![] });
+        }
     }
 
     /// The look is back: rows whose extension is there now stop saying they
@@ -3441,19 +3537,20 @@ impl App {
         (items, flyout)
     }
 
-    /// Open the list of formats and tools for `paths` beside `at`, a point
-    /// on the right edge of whatever asked for it, with the list's own
-    /// place to keep to: the footer's Convert, the pane's More and a row's
-    /// Convert to… use it. It never goes over the pane.
-    fn open_list(&mut self, paths: Vec<PathBuf>, at: (f32, f32), keyboard: bool) {
+    /// Open the list of `kind`'s formats or tools for `paths` beside `at`,
+    /// a point on the right edge of whatever asked for it, with the list's
+    /// own place to keep to: the footer's Convert, the pane's More, a row's
+    /// Convert to… and Tools…, and Ctrl+Enter use it. It never goes over
+    /// the pane. The window draws no ring: that is the floating wheel's.
+    fn open_list(&mut self, kind: WheelKind, paths: Vec<PathBuf>, at: (f32, f32), keyboard: bool) {
         if !self.engines.ready() {
             return;
         }
         self.incoming.arrivals.clear();
-        let (items, flyout) = self.offering_for(WheelKind::Convert, &paths);
+        let (items, flyout) = self.offering_for(kind, &paths);
         let own = wheel::source_kind(&self.kiln, &paths);
         let mut wheel = Wheel {
-            kind: WheelKind::Convert,
+            kind,
             origin: wheel::Origin::Window,
             items: vec![],
             flyout: wheel::all_groups(items, flyout, own),
@@ -3464,7 +3561,7 @@ impl App {
             list_only: true,
             settable: vec![],
         };
-        let suggestion = self.wheel_suggestion(WheelKind::Convert, &paths);
+        let suggestion = self.wheel_suggestion(kind, &paths);
         wheel.settable = self.settable_formats(&wheel, &paths, suggestion.as_ref());
         let estimates = self.estimates_for(&paths);
         // The list stays inside the list's own panel: never over the pane,
@@ -3500,74 +3597,8 @@ impl App {
         }
     }
 
-    /// Open `kind`'s wheel for `paths` at `at`, placed as `pour` says.
-    /// `keyboard` when a key asked for it.
-    fn open_wheel(
-        &mut self,
-        kind: WheelKind,
-        paths: Vec<PathBuf>,
-        at: (f32, f32),
-        keyboard: bool,
-        pour: Pour,
-    ) {
-        // Before the engines are known it would offer nothing. A drag asks
-        // again as it moves; the other ways in wait in `open_choice`.
-        if !self.engines.ready() {
-            return;
-        }
-        // A wheel opening is the choice for whatever arrived: none more
-        // comes for it.
-        self.incoming.arrivals.clear();
-        let (w, h) = self.renderer.size_dips();
-        let (items, flyout) = self.offering_for(kind, &paths);
-        let mut wheel = Wheel {
-            kind,
-            origin: wheel::Origin::Window,
-            items,
-            flyout,
-            center: (0.0, 0.0),
-            scale: 1.0,
-            source_code: wheel::source_code(&paths),
-            source_kind: wheel::source_kind(&self.kiln, &paths),
-            list_only: false,
-            settable: vec![],
-        };
-        // Placed so the outer ring fits too, should More be opened. A wheel
-        // asked for from a key or beside a row keeps to the list beside the
-        // inspector, so it never covers it; one under a dropped pointer
-        // opens at the pointer. `pour` says which, not where the pointer is.
-        let l = self.layout();
-        let list = l.inspector.map(|_| (l.list.x, l.list.right()));
-        // On the content layer, with the ring's shadow inside it.
-        let layer = layout::content_layer(w, h, self.renderer.title_bar(false).rect.h);
-        (wheel.center, wheel.scale) =
-            wheel::place_pour(pour, at.0, at.1, layer, wheel.extent(), list);
-        let suggestion = self.wheel_suggestion(kind, &paths);
-        wheel.settable = self.settable_formats(&wheel, &paths, suggestion.as_ref());
-        // From the keyboard it starts on the suggestion, or on More when
-        // the suggestion is in it.
-        let start = wheel::start_spot(&wheel, suggestion.as_ref().map(|s| &s.action));
-        let hover = (keyboard && wheel.segments() > 0).then_some(start);
-        // One file's estimates, as its row's facts hold them, for the hub.
-        let estimates = self.estimates_for(&paths);
-        self.wheel = Some(WheelUi::new(
-            WheelOpening {
-                wheel,
-                paths,
-                keyboard,
-                suggestion,
-                hover,
-                bounds: self.menu_bounds(),
-                estimates,
-            },
-            Instant::now(),
-        ));
-        self.animate();
-    }
-
-    /// Open a wheel for every selected file, from the keyboard, as a drop
-    /// of those files would.
-    fn open_wheel_for_selection(&mut self, kind: WheelKind) {
+    /// Open `kind`'s list for every selected file, from the keyboard.
+    fn open_list_for_selection(&mut self, kind: WheelKind) {
         let paths = self.selected_paths();
         if paths.is_empty() {
             // Nothing to act on is said, not ignored.
@@ -3577,7 +3608,11 @@ impl App {
             }
             return;
         }
-        // The wheel pours beside the file the keyboard is on, so its name
+        // With the side pane showing, the keyboard goes to its list.
+        if self.focus_pane_list(kind) {
+            return;
+        }
+        // The list opens beside the file the keyboard is on, so its name
         // stays readable; with no such row, from the middle of the list,
         // not of the panel the inspector shares.
         let at = self
@@ -3656,38 +3691,25 @@ impl App {
                 self.alert(text);
                 self.invalidate();
             }
-            // The wheel is for a drop and the drag-wheel; the choice of a
-            // format from the window is the list, which keeps off the pane.
-            None if kind == WheelKind::Convert => self.open_list(paths, at, keyboard),
-            // The tools wheel is a key's or the menu's: it keeps to the
-            // list.
-            None => self.open_wheel(kind, paths, at, keyboard, Pour::OverList),
+            // A choice made in the window is the list, which keeps off the
+            // pane; only the floating drag-wheel is a ring.
+            None => self.open_list(kind, paths, at, keyboard),
         }
     }
 
-    /// The footer's Convert, and Enter on the list: with the pane showing,
-    /// convert to the format the pane suggests (its outlined one); with it
-    /// folded, or with nothing suggested, open the list of formats beside
-    /// the button. Or the reason it can't be used.
+    /// The footer's Convert, and Enter on the list: the list of every
+    /// format and tool beside the button, or the reason it can't be used.
+    /// It never converts by itself: one-click picks are the side pane's
+    /// rows (B-1).
     fn convert_selection(&mut self, keyboard: bool) {
         if let Some(why) = self.convert_block() {
             self.alert(why);
             self.invalidate();
             return;
         }
-        if let Some((ext, picks)) = self.footer_target() {
-            let paths = match picks {
-                insp::Picks::Row(row) => self
-                    .files
-                    .entries()
-                    .get(row)
-                    .map(|e| e.path.clone())
-                    .into_iter()
-                    .collect(),
-                insp::Picks::Selection => self.selected_paths(),
-            };
-            self.choose_format(&ext, paths);
-            self.invalidate();
+        // With the side pane showing, its list is every format: the
+        // keyboard goes to it.
+        if self.focus_pane_list(WheelKind::Convert) {
             return;
         }
         let Some(b) = self.convert_rect() else {
@@ -3700,19 +3722,48 @@ impl App {
         self.open_choice(WheelKind::Convert, paths, (b.right(), above), keyboard);
     }
 
-    /// The format the footer's Convert converts to while the pane shows:
-    /// the pane's suggested one, or else its first, and for whom. `None`
-    /// with the pane folded, or when it lists no formats (a failed file, a
-    /// selection with nothing in common).
-    fn footer_target(&self) -> Option<(String, insp::Picks)> {
-        let model = &self.live_panel()?.model;
-        let k = model
-            .targets()
-            .iter()
-            .position(|t| t.suggested)
-            .unwrap_or(0);
-        let (ext, picks) = model.format_pick(InspectorControl::Target(k))?;
-        Some((ext.to_owned(), picks))
+    /// The files row `i`'s finished job made that may go to the Recycle
+    /// Bin: never a listed file's original.
+    fn recyclable(&self, i: usize) -> Vec<PathBuf> {
+        let entries = self.files.entries();
+        let Some(e) = entries.get(i) else {
+            return vec![];
+        };
+        if self.row_saving(i) {
+            return vec![];
+        }
+        let listed: Vec<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
+        model::recyclable(e, &listed)
+    }
+
+    /// Undo for a finished conversion (section 5): the new file row `i`'s
+    /// job made goes to the Recycle Bin, and the row is ready to convert
+    /// again. The original is never touched: it isn't among the files.
+    pub(in crate::win) fn recycle_result(&mut self, i: usize) {
+        let files = self.recyclable(i);
+        let Some(path) = self.files.entries().get(i).map(|e| e.path.clone()) else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        let name = files[0]
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.effect(Effect::Recycle {
+            files,
+            then: Box::new(move |app, gone| {
+                if gone && app.files.back_to_ready(&path) {
+                    app.panel_stale();
+                    app.alert(model::recycled_line(&name));
+                } else if !gone {
+                    app.alert(model::RECYCLE_FAILED.to_owned());
+                }
+                app.invalidate();
+            }),
+        });
     }
 
     // The right-click menu.
@@ -3817,8 +3868,13 @@ impl App {
                 [i] => !self.row_saving(*i) && self.files.entries()[*i].options_for().is_some(),
                 _ => false,
             };
+            // One saved result can go to the Recycle Bin.
+            let recycle = match rows.as_slice() {
+                [i] => !self.recyclable(*i).is_empty(),
+                _ => false,
+            };
             let items = ways_in::with_smaller(ways_in::menu_items(&states, &wheels), smaller);
-            ways_in::with_options(items, options)
+            ways_in::with_recycle(ways_in::with_options(items, options), recycle)
         };
         let at_dips = match (at, focus) {
             (Some((x, y)), _) => self.screen_dips(x, y),
@@ -3855,6 +3911,9 @@ impl App {
 
     /// Where the right-click menu may go: the window below the title bar,
     /// whose caption buttons would be drawn over it.
+    /// Where a wheel's More list may lie (P-3): on the content layer and
+    /// above the footer, so it never covers Clear list; it scrolls inside
+    /// that. `flyout_place` keeps it a further 8 DIPs in.
     fn menu_bounds(&self) -> layout::Rect {
         let top = self.renderer.title_bar(false).rect.h;
         let (w, h) = self.renderer.size_dips();
@@ -3962,6 +4021,12 @@ impl App {
             (MenuItem::Paste, _) => self.paste(keyboard),
             (_, []) => {}
             (MenuItem::Wheel(kind), _) => {
+                // For the selection, with the side pane showing: its list,
+                // where the keyboard goes.
+                let selected: Vec<usize> = self.files.selected_rows().iter().copied().collect();
+                if selected == rows && self.focus_pane_list(kind) {
+                    return;
+                }
                 let paths = self.paths_of(rows);
                 let at = self.row_centre(focus.unwrap_or(rows[0]));
                 self.open_choice(kind, paths, at, keyboard);
@@ -3978,6 +4043,7 @@ impl App {
             }
             (MenuItem::Retry, [i]) => self.retry_row(*i),
             (MenuItem::Options, [i]) => self.options_row(*i, keyboard),
+            (MenuItem::Recycle, [i]) => self.recycle_result(*i),
             (MenuItem::Stop, _) => {
                 for &i in rows {
                     self.cancel_row(i);
@@ -4135,7 +4201,13 @@ impl App {
         self.next_sheet += 1;
         // Before the sheet's own look at the files comes back: what needs
         // no reading, and what the rows' facts already say of their tracks.
-        let notes = model::notes_from_rows(&self.kiln, &self.files, &paths, &to.ext);
+        let notes = model::notes_from_rows(
+            &self.kiln,
+            &self.files,
+            &paths,
+            &to.ext,
+            &self.prefs.settings.options(),
+        );
         let text_only = model::text_only_for(&self.kiln, &paths, &to.ext);
         let quality = self.prefs.settings.quality.quality_for(&from, &to);
         // As the rows read them when they were added: nothing is read here.
@@ -4165,6 +4237,7 @@ impl App {
                 text_only,
                 bytes,
                 facts,
+                saving: crate::smaller::Saving::of(self.prefs.settings.save_to.is_some()),
             },
             self.renderer.size_dips(),
             keyboard,
@@ -4189,9 +4262,10 @@ impl App {
 
     fn on_probed(&mut self, p: Probed) {
         let kiln = self.kiln.clone();
+        let opts = self.prefs.settings.options();
         self.drive_sheet(|s, cx| {
             s.probed(cx, p, |paths, to, infos| {
-                model::sheet_notes(&kiln, paths, to, infos)
+                model::sheet_notes(&kiln, paths, to, infos, &opts)
             })
         });
     }
@@ -4225,7 +4299,9 @@ impl App {
     /// couldn't be read.
     fn settings_loaded(&mut self, err: Option<settings::SettingsError>) {
         if let Some(e) = err {
-            self.alert(format!("{e}. Using the defaults."));
+            // The message says what Kiln did: the defaults for the whole
+            // file, or for the keys it couldn't use.
+            self.alert(e.to_string());
             log(&self.status.text);
         }
         // Loading changed something to be told once (the drag-wheel turned
@@ -4435,9 +4511,12 @@ impl App {
             _ => {
                 self.update = UpdateState::Checking;
                 let wake = self.wake.clone();
-                std::thread::spawn(move || {
+                let started = spawn_named("kiln-update-check", move || {
                     wake.send(Event::Update(updates::fetch()));
                 });
+                if started.is_none() {
+                    self.update = UpdateState::Failed(THREAD_REFUSED.to_owned());
+                }
             }
         }
         self.settings_facts_changed();
@@ -5487,7 +5566,6 @@ impl App {
                 wheel: w.wheel,
                 paths: w.paths,
                 hover: w.hover,
-                hub: &w.hub,
                 flyout: w
                     .flyout
                     .as_ref()
@@ -5791,6 +5869,20 @@ impl App {
                 let Some(i) = row(self, p) else {
                     return;
                 };
+                // As the Menu key opens it: on the selection, which takes
+                // in the row first if it is outside it, as a right click
+                // would. Only over the list, with nothing open above it.
+                if matches!(verb, Verb::ContextMenu) {
+                    if self.over().list_live() {
+                        if !self.files.is_selected(i) {
+                            self.files.click(i);
+                        }
+                        self.files.set_focus(i);
+                        self.close_menu();
+                        self.context_menu(None);
+                    }
+                    return;
+                }
                 match verb {
                     Verb::Select => self.files.click(i),
                     Verb::AddToSelection if !self.files.is_selected(i) => self.files.ctrl_click(i),
@@ -5883,6 +5975,11 @@ impl App {
     /// What the footer says, the open wheel's hint aside.
     fn footer_text(&self) -> String {
         let running = self.burning() || !self.exports.is_empty();
+        // A selection that shares no format says so where the greyed-out
+        // Convert is, unless work or a warning has the line (S-1).
+        if !running && !self.status.alerting() && self.no_common_format().is_some() {
+            return ways_in::MIXED_SELECTION.to_owned();
+        }
         self.status.footer_text(
             &self.plain_status(),
             self.files.len(),
@@ -7011,9 +7108,8 @@ fn log(msg: &str) {
     crate::diag::log(msg);
 }
 
-/// What the log says of a job that failed: its files, what it was making,
-/// its sentence and the engine's own words.
-fn failed_job_line(paths: &[PathBuf], action: &Action, e: &JobError) -> String {
+/// A job's files and what it was making, as the log words them.
+fn job_files_and_target(paths: &[PathBuf], action: &Action) -> String {
     let input = paths
         .iter()
         .map(|p| p.display().to_string())
@@ -7023,7 +7119,26 @@ fn failed_job_line(paths: &[PathBuf], action: &Action, e: &JobError) -> String {
         Action::Convert(ext) => ext.to_ascii_uppercase(),
         Action::Tool(t, _) => t.id().to_owned(),
     };
-    let mut line = format!("job failed: {input} -> {target}: {}", e.message);
+    format!("{input} -> {target}")
+}
+
+/// What the log says of a job that made its file: the files, what it was
+/// making and the engine that did it.
+fn engine_job_line(paths: &[PathBuf], action: &Action, engine: &str) -> String {
+    format!(
+        "job converted with {engine}: {}",
+        job_files_and_target(paths, action)
+    )
+}
+
+/// What the log says of a job that failed: its files, what it was making,
+/// its sentence and the engine's own words.
+fn failed_job_line(paths: &[PathBuf], action: &Action, e: &JobError) -> String {
+    let mut line = format!(
+        "job failed: {}: {}",
+        job_files_and_target(paths, action),
+        e.message
+    );
     if !e.details.is_empty() {
         line.push_str(" | ");
         line.push_str(&e.details);
@@ -7063,11 +7178,15 @@ pub fn run() -> Result<()> {
     // A notification's `kiln:` link, which is all a launch with one
     // carries (`Launch::parse`): only the Kiln that showed the
     // notification acts on it, and none is started for it.
+    // A Kiln of another program file running is not the one that showed
+    // it: this launch takes over from it like any other (`handoff::claim`).
     if let Some(link) = &launch.link {
-        if let Some(id) = handoff::notice_id(link) {
-            handoff::send_notice(id);
+        if !handoff::other_copy_running() {
+            if let Some(id) = handoff::notice_id(link) {
+                handoff::send_notice(id);
+            }
+            return Ok(());
         }
-        return Ok(());
     }
     // The uninstall: Kiln's start-up entry goes, if it is this Kiln's, and
     // nothing else happens.
@@ -7081,8 +7200,18 @@ pub fn run() -> Result<()> {
         .into_iter()
         .map(|a| std::path::absolute(&a).unwrap_or(a))
         .collect();
-    let Some(_first) = handoff::claim(&files, hidden) else {
-        return Ok(());
+    let first = match handoff::claim(&files, hidden) {
+        handoff::Claim::First(first) => first,
+        handoff::Claim::HandedOff => return Ok(()),
+        // The running Kiln's window is there but wouldn't take the files:
+        // said so, rather than run a second Kiln over the same settings
+        // and results.
+        handoff::Claim::Refused => {
+            let text = HSTRING::from(handoff::REFUSED);
+            // SAFETY: a plain message box with no owner.
+            unsafe { MessageBoxW(None, &text, w!("Kiln"), MB_OK | MB_ICONINFORMATION) };
+            return Ok(());
+        }
     };
     // Only the Kiln that stays writes the log: a second one hands its files
     // to it and ends above.
@@ -7090,6 +7219,11 @@ pub fn run() -> Result<()> {
         crate::diag::init(dir);
     }
     kiln_core::log_deliveries_to(crate::diag::log);
+    // Took over from a Kiln of another program file, which has quit: the
+    // start-up entry that named it names this one now.
+    if let Some(from) = first.took_over_from() {
+        take_over_startup(from);
+    }
     unsafe {
         OleInitialize(None)?;
     }
@@ -7100,6 +7234,22 @@ pub fn run() -> Result<()> {
     unsafe { OleUninitialize() };
     frame_log::finish();
     result
+}
+
+/// This Kiln took over from the one at `from`, which has quit: the
+/// start-up entry, if it names another `kiln-app.exe`, names this one now,
+/// on this thread, before any window. An entry that names anything else is
+/// left alone, and none is made.
+fn take_over_startup(from: &Path) {
+    log(&format!("took over from the Kiln at {}", from.display()));
+    let (Some(key), Ok(exe)) = (RunKey::user(), std::env::current_exe()) else {
+        return;
+    };
+    match autostart::repoint_to(&key, &exe) {
+        Ok(true) => log("the start-up entry names this Kiln now"),
+        Ok(false) => {}
+        Err(e) => log(&format!("couldn't update the start-up entry: {e}")),
+    }
 }
 
 /// Remove the start-up entry if it is this Kiln's, on this thread: for the
@@ -7159,7 +7309,7 @@ fn run_window(mut files: Vec<PathBuf>, hidden: bool) -> Result<()> {
     let hidden = background == Background::Hidden;
     let palette = palette_for(contrast, settings.theme, system_light);
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
-    let class = handoff::CLASS;
+    let class = handoff::class();
     let icon = unsafe { LoadIconW(Some(instance), PCWSTR(1 as _)) }.unwrap_or_default();
     // No background brush: with no redirection bitmap nothing GDI paints
     // shows, and the window is cloaked until its first frame is presented.
@@ -7204,6 +7354,7 @@ fn run_window(mut files: Vec<PathBuf>, hidden: bool) -> Result<()> {
     // asked first, so maximising later finds it known.
     refresh_bars(hwnd);
     effects::refresh_frame(hwnd);
+    tray::hear_taskbar_button(hwnd);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
     style_frame(hwnd, dark(&palette), backdrop_now(contrast, settings.theme));
     // Workers reach the window on this channel; `App` keeps its end.
@@ -7767,6 +7918,7 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
         list: ListUi::default(),
         drag: Tween::new(0.0, Instant::now()),
         top_info: None,
+        mixed_for: None,
         wheel: None,
         row_menu: None,
         menu_closed_by_key: false,
@@ -8262,6 +8414,20 @@ fn hi(l: LPARAM) -> i32 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_thread_windows_refuses_is_none_not_a_panic() {
+        use super::*;
+        let refused = spawn_with(
+            "kiln-test",
+            || 1,
+            |_, _| Err(std::io::Error::other("no more threads")),
+        );
+        assert!(refused.is_none());
+        let started = spawn_named("kiln-test", || 2).expect("a thread");
+        assert_eq!(started.thread().name(), Some("kiln-test"));
+        assert_eq!(started.join().ok(), Some(2));
+    }
+
+    #[test]
     fn a_start_in_the_background_follows_the_drag_wheel() {
         use super::*;
         let on = Settings {
@@ -8311,6 +8477,27 @@ mod tests {
                 &failed("")
             ),
             r"job failed: C:\in\a.pdf, C:\in\b.pdf -> merge: This file is damaged."
+        );
+    }
+
+    #[test]
+    fn a_converted_job_is_logged_with_the_engine_that_made_it() {
+        use super::*;
+        assert_eq!(
+            engine_job_line(
+                &[PathBuf::from(r"C:\in\notes.md")],
+                &Action::Convert("html".to_owned()),
+                "Kiln"
+            ),
+            r"job converted with Kiln: C:\in\notes.md -> HTML"
+        );
+        assert_eq!(
+            engine_job_line(
+                &[PathBuf::from("a.md"), PathBuf::from("b.md")],
+                &Action::Convert("rst".to_owned()),
+                "Pandoc"
+            ),
+            "job converted with Pandoc: a.md, b.md -> RST"
         );
     }
 

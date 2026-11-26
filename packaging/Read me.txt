@@ -7,8 +7,9 @@ makes files smaller.
 Starting
 --------
 Open Kiln from the Start menu, or run kiln-app.exe in this folder. Drop
-files on its window, or choose Add files. A wheel of the formats they can
-become opens. Pick one, and the new file is saved next to the original.
+files on its window, or choose Add files: they are selected, and the side
+pane lists the formats they can become. Pick one, and the new file is saved
+next to the original.
 
 From a terminal, kiln.exe does the same work, for example:
     kiln convert photo.png jpg

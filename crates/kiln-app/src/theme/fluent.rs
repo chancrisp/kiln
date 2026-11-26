@@ -877,8 +877,6 @@ pub mod space {
     /// The accent pill at a selected row's left.
     pub const SELECTION_PILL: (f32, f32) = (3.0, 16.0);
     pub const KIND_DOT: f32 = 6.0;
-    /// The kind's arc round the wheel's outside.
-    pub const KIND_ARC: f32 = 2.0;
     /// A kind badge's fill: the kind colour at this opacity.
     pub const KIND_BADGE_FILL: f32 = 0.12;
     pub const FOCUS_OUTER: f32 = 2.0;
@@ -891,6 +889,8 @@ pub mod space {
     pub const EMPTY_MARK: f32 = 64.0;
     /// Between the wheel's segments.
     pub const WHEEL_GAP: f32 = 2.0;
+    /// Between two wheel segments of different kinds (P-2).
+    pub const WHEEL_GROUP_GAP: f32 = 6.0;
     /// A hairline, and a stroke inside a control.
     pub const STROKE: f32 = 1.0;
     /// The layout's base step.
@@ -1172,8 +1172,11 @@ pub mod glyph {
     pub const MAXIMISE: char = '\u{E922}';
     pub const RESTORE: char = '\u{E923}';
     pub const CLOSE: char = '\u{E8BB}';
+    /// The side pane with nothing selected: a page, since the K is the
+    /// brand's mark and not an empty-state picture (P-9).
+    pub const PAGE: char = '\u{E7C3}';
 
-    pub const ALL: [(&str, char); 23] = [
+    pub const ALL: [(&str, char); 24] = [
         ("settings", SETTINGS),
         ("help", HELP),
         ("back", BACK),
@@ -1197,6 +1200,7 @@ pub mod glyph {
         ("maximise", MAXIMISE),
         ("restore", RESTORE),
         ("close", CLOSE),
+        ("page", PAGE),
     ];
 }
 
@@ -1513,7 +1517,6 @@ pub fn describe() -> String {
     let _ = writeln!(s, "progress_height = {}", sp::PROGRESS_HEIGHT);
     let _ = writeln!(s, "selection_pill = {}", pair(sp::SELECTION_PILL));
     let _ = writeln!(s, "kind_dot = {}", sp::KIND_DOT);
-    let _ = writeln!(s, "kind_arc = {}", sp::KIND_ARC);
     let _ = writeln!(
         s,
         "kind_badge_fill = {}%",
@@ -1534,6 +1537,7 @@ pub fn describe() -> String {
     );
     let _ = writeln!(s, "empty_mark = {}", sp::EMPTY_MARK);
     let _ = writeln!(s, "wheel_gap = {}", sp::WHEEL_GAP);
+    let _ = writeln!(s, "wheel_group_gap = {}", sp::WHEEL_GROUP_GAP);
     let _ = writeln!(s, "stroke = {}", sp::STROKE);
     let _ = writeln!(s, "grid_unit = {}", sp::GRID_UNIT);
     let _ = writeln!(s, "panel_padding = {}", sp::PANEL_PADDING);

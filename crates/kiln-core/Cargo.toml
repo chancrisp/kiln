@@ -14,6 +14,7 @@ test-hooks = []
 
 [dependencies]
 image.workspace = true
+kiln-doc.workspace = true
 kiln-media.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -57,6 +58,8 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+# The hostile-document tests write archives entry by entry, as kiln-doc does.
+zip = { version = "5.1", default-features = false, features = ["deflate"] }
 # A real Display P3 profile for the colour-profile tests; already locked
 # through the image crate.
 moxcms = "0.8.1"

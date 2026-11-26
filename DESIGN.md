@@ -21,9 +21,10 @@ code, this file and the snapshot together. The full tables are in
 2. **Restraint.** Neutral surfaces, one accent per theme, always a green: jade
    in Light and Dark, the theme's own green or aqua in the six named themes.
    The accent marks the primary action
-   (one per surface), the lit wheel segment, a toggle that is on, progress,
-   selection and links. Kind colours are small cues only: a dot, the wheel's
-   thin outer arc, a badge. Never a large fill, never the accent.
+   (one per surface), the drag-wheel's lit segment, a toggle that is on, progress,
+   selection and links. Kind colours are small cues only: a dot, a badge.
+   Never a large fill, never the accent, and never the only thing that says
+   what a kind is: the drag-wheel groups kinds by position, not colour.
 3. **Content first.** Files show as Windows shows them: the shell's thumbnail,
    or the shell's own icon for the type. The window adds no texture, glow or
    ornament around them.
@@ -43,7 +44,7 @@ Dark and Light, and the named themes follow them.
 | `base` (under Mica, or solid) | `#202020` | `#F3F3F3` |
 | `layer` (the content layer) | `#282828` / white 4% | `#F9F9F9` / white 50% |
 | `card` (side pane, Settings cards) | `#2B2B2B` / white 5% | `#FBFBFB` / white 70% |
-| `overlay` (dialogs, the wheel, flyouts) | `#2C2C2C` | `#F9F9F9` |
+| `overlay` (dialogs, the drag-wheel, flyouts) | `#2C2C2C` | `#F9F9F9` |
 | `card_stroke` (outline of cards and of side pane rows, which also take the `control` fill at rest) | white 8% | black 7% |
 | `text` / `text_secondary` / `text_disabled` | `#F5F5F5` / `#C5C5C5` / `#7A7A7A` | `#1B1B1B` / `#5D5D5D` / `#9E9E9E` |
 | `accent` / `on_accent` | `#6CCBA8` / `#0B1F18` (8.8:1) | `#1F7A5C` / `#FAFAFA` (5.03:1) |
@@ -99,7 +100,7 @@ Dark and Light, and the named themes follow them.
 - **High contrast.** Every role maps to the eight colours a contrast theme
   sets: Window, WindowText, Highlight, HighlightText, ButtonFace, ButtonText,
   GrayText and Hotlight. No Mica, no alpha and no shadows; every control and
-  card has a 1-DIP WindowText edge; selection, the lit wheel segment and a
+  card has a 1-DIP WindowText edge; selection, the drag-wheel's lit segment and a
   selected row's text use Highlight and HighlightText. Kiln follows a contrast
   theme as it is turned on and off.
 
@@ -110,9 +111,9 @@ Dark and Light, and the named themes follow them.
 | 0 | Base | Mica, or `base` solid |
 | 1 | Content layer | fill only |
 | 2 | Cards, side pane, Settings cards | fill and `card_stroke`, no shadow |
-| 3 | Dialogs, the wheel, flyouts, menus | `overlay` fill, `overlay_stroke` and a shadow |
+| 3 | Dialogs, the drag-wheel, flyouts, menus | `overlay` fill, `overlay_stroke` and a shadow |
 
-Flyouts and the wheel cast `0 8 16`, black 26% dark and 14% light. Dialogs
+Flyouts and the drag-wheel cast `0 8 16`, black 26% dark and 14% light. Dialogs
 cast `0 32 64` with `0 2 21`, black 37% dark and 28% light, over 30% smoke.
 Nothing else casts a shadow.
 
@@ -144,15 +145,16 @@ in the Details log.
 |---|---|---|---|
 | Caption | 12 / 16 | Regular | row facts, badges, the title bar's title, flyout headers |
 | Body | 14 / 20 | Regular | row names, controls, dialog text |
-| Body Strong | 14 / 20 | Semibold | a selected row's name, Settings section headers, the wheel's pair |
+| Body Strong | 14 / 20 | Semibold | a selected row's name, Settings section headers, the drag-wheel's pair |
 | Subtitle | 20 / 28 | Semibold | the side pane's file name, dialog titles, the empty window's headline |
 | Title | 28 / 36 | Semibold | the side pane's percentage, in tabular figures |
 
 Format codes are Semibold, uppercase and tracked out by 2%, at Body's 14 DIPs
-everywhere: the wheel's segments, More's list and the side pane's rows. In the
+everywhere: the drag-wheel's segments, the list of formats and the side pane's rows. In the
 pane and in every list of formats a code has a 52-DIP column of its own, so what
 each format is for starts in one place; that is Caption in the secondary colour,
-wrapping to two lines, from one source (`describe_format`). Windows' Text size scales every style; the title bar stays 48 DIPs and only its text grows.
+from one source (`describe_format`), at most 30 characters so it keeps to one
+line beside an estimate in the 320-DIP pane ("Same look on any device"). Windows' Text size scales every style; the title bar stays 48 DIPs and only its text grows.
 
 ## Shape and space
 
@@ -160,8 +162,10 @@ wrapping to two lines, from one source (`describe_format`). Windows' Text size s
   padding (16), a hairline (1) and the mark's grid (24) and line (1.5) are in
   `theme::fluent::space` with the rest; there is no other token module.
 - Radii: 4 for controls, rows, thumbnails and badges; 8 for the content
-  layer, cards, dialogs and flyouts. The wheel is a circle with 2-DIP gaps and
-  4-DIP inner corners.
+  layer, cards, dialogs and flyouts. The drag-wheel is a circle with 2-DIP gaps and
+  4-DIP inner corners; where the formats are of more than one kind, the gap
+  where the kind changes is 6 DIPs (`space::WHEEL_GROUP_GAP`), its sides
+  parallel, so each kind reads as a group.
 - Rows are 56 DIPs, with a 40-DIP thumbnail and 12 DIPs to the text. No rules
   between rows: hover and selection fills group them.
 - A row's name and second line run to its right padding, short of a button by
@@ -180,8 +184,15 @@ wrapping to two lines, from one source (`describe_format`). Windows' Text size s
   actions, then the facts and the list. Facts are 20 DIPs apart, their labels
   in a 72-DIP column, wide enough for "Dimensions". The Folder value is a link that opens the folder. A stack of pictures keeps a 12-DIP inset at each side
   for two files or three.
-- Card padding 16 across and 12 down, dialog padding 24; an estimate card in
-  a dialog has the same.
+- Card padding 16 across and 12 down, dialog padding 24.
+- Every dialog that makes a file has one result card, from one layout
+  (`kit::result_card`) and one drawing function: the size in Body Strong
+  ("About 990 KB"; where there is no size to estimate, as for Resize or a
+  photo's options, the picture size: "Becomes 1920 × 1280"), then a Caption line with what the picture becomes and where
+  the result is saved ("Becomes 1280 × 720. Saved next to the original.").
+  Narrator reads both. Every estimate, in the pane and the dialogs, is rounded
+  by one function (`kiln_core::about`, two significant figures). The pane shows
+  an estimate on every format row or on none.
 - Every dialog is 480 DIPs wide, or the window less 24 at each side. It stands
   on the content layer, centred below the title bar and 24 DIPs from the
   layer's top and bottom, and its body scrolls where it would be taller. A
@@ -195,13 +206,17 @@ wrapping to two lines, from one source (`describe_format`). Windows' Text size s
   drop-down on the page is one width, the widest any of them needs. A card's
   glyph is its own: no two rows share one. An open helper shows a path under
   a "Location" Caption label.
-- The wheel's hub stacks a 32-DIP picture, 4 DIPs, the 20-DIP pair and the
-  16-DIP hint, 72 tall about its centre, so the hint ("Formats, tools") stays
-  inside the 104-DIP disc. A wheel poured over the list stays on the content
-  layer with its shadow's 24 DIPs inside it, on every side.
+- The drag-wheel's hub stacks a 32-DIP picture, 4 DIPs, the 20-DIP pair and
+  the 16-DIP hint, 72 tall about its centre, so the hint ("Formats, tools")
+  stays inside the 104-DIP disc.
 - A note beside a control in More options wraps to as many lines as it needs
-  and its row grows with it, 16 DIPs a line; an empty size box shows its hint
-  ("e.g. 5").
+  and its row grows with it, 16 DIPs a line; an empty size box shows an
+  example that fits the file ("e.g. 30" KB for a 75 KB photo), in KB under
+  1 MB and MB above.
+- Make smaller's presets are the kind's own (10, 25, 50 MB for video; 500 KB,
+  1 and 2 MB for photos; 1, 5, 10 MB for PDFs). Where even the first would do
+  nothing, they are the three largest of 10, 20, 50, 100, 200, 500 KB, 1, 2
+  and 5 MB under 80% of the file, the largest picked.
 
 ## Icons
 
@@ -217,13 +232,13 @@ the same code point. Kiln bundles no icon art but the K mark
 | What | Time | Easing |
 |---|---|---|
 | Hover, press | 83 ms | linear |
-| A small change, a flyout or the wheel coming in, a toggle | 167 ms | `cubic-bezier(0,0,0,1)` |
+| A small change, a flyout or the drag-wheel coming in, a toggle | 167 ms | `cubic-bezier(0,0,0,1)` |
 | A dialog, a pane, a row added (a 10-DIP rise) | 250 ms | `cubic-bezier(0,0,0,1)` |
 | Anything leaving | 167 ms | `cubic-bezier(0.7,0,1,0.5)` |
 | An Expander's chevron | 167 ms, turning 180° | as a small change |
 | A short fade with no curve of its own (a row, a drop outline) | 120 ms | ease-out cubic |
 
-The wheel opens with a fade as it grows from 92% about its centre; no turn and
+The drag-wheel opens with a fade as it grows from 92% about its centre; no turn and
 no spring. An indeterminate ProgressBar runs across while it shows; nothing
 else loops. With Animation effects off every value is at its end at once and an
 indeterminate bar stands still in the middle. Frames are paced by the display
@@ -246,9 +261,9 @@ helper in `layout.rs` and a UI Automation role with its patterns.
 | TextBox | digits only, for a custom size | the usual caret keys, Ctrl+A, C and V | Edit, Value |
 | ProgressBar | a 1-DIP `strong_stroke` track under a 3-DIP accent bar; indeterminate too | none | ProgressBar, RangeValue |
 | InfoBar | 8 radius, the kind's fill, its icon, a title and one line, actions, Dismiss | its buttons in Tab order | a group named by its title, announced as it shows |
-| ContentDialog | 8 radius, `overlay` body, the action band in `base`, over smoke | focus starts on the accent; Tab stays inside; Esc is Cancel | a modal Window, IsDialog |
+| ContentDialog | 8 radius, `overlay` body, the action band in `base`, over smoke; an accent only where there is an action (Details' Copy and Close and Help's Close are standard) | focus starts on the accent, or on Close where there is none; Tab stays inside; Esc is Cancel | a modal Window, IsDialog |
 | Details log | the engine's words in the Details dialog, text in the body font | none: Copy takes it | Text, with the Text pattern: a document read by character, word and line (a wrapped line counts as one) |
-| Menu | a Fluent flyout with a glyph column (Convert to, Make smaller, Show in folder, Copy path, Retry, Add files, Remove) and shortcuts at the right | Up, Down, Home, End, Enter, Esc | Menu, MenuItem |
+| Menu | a Fluent flyout with a glyph column (Convert to, Make smaller, Show in folder, Copy path, Retry, Add files, Remove) and shortcuts at the right; a saved row has Move new file to Recycle Bin after Show in folder | Up, Down, Home, End, Enter, Esc | Menu, MenuItem |
 | Tray menu | the same flyout in a small window of its own, with room for its shadow, opening at the click inside the work area; a check mark in front of Drag-wheel while it is on | Up, Down, Home, End, Enter, Space, Esc and the access keys O, D and Q; it closes on losing the focus | Menu, MenuItem (Drag-wheel toggles) |
 | Focus visual | 2-DIP outer ring (`#F5F5F5` dark, `#1B1B1B` light), 1-DIP inner ring in the inverse | keyboard focus only | — |
 
@@ -261,23 +276,80 @@ In short:
    with three steps.
 2. **The list.** Rows with a thumbnail, the name and what the file is; a
    converting row's progress and Cancel; a finished row's checkmark, result and
-   Show in folder; a failed row's plain reason, Show details, and Retry where
-   trying again can help. The side pane beside it, and the footer with
-   **Convert** in the accent: with the pane showing it says what it converts to
-   ("Convert to JPG", the pane's outlined format) and converts at once; with the
-   pane folded it opens the list of formats above the footer. The wheel is for a
-   drop and the drag-wheel only.
-3. **The wheel.** One flat ring of format codes, Make smaller and More as a
-   glyph over a caption, the kind as a thin arc inside the edge (only when the
-   formats are of more than one kind, and never on the lit segment), the lit
-   segment solid jade, and the hub, in the base out to the ring so no gap shows
-   what is behind the wheel, with the file's thumbnail and "JPG → PNG". More opens
-   a grouped list beside the ring (the same list the pane and the footer open
-   with no ring: 360 DIPs, rows snapped, scroll indicator at rest, group
-   headings, a footer row "Options for JPG…", always usable). The drag-wheel
-   draws the same ring and its list at 300 DIPs.
+   Show in folder; a failed row's plain reason, Retry where trying again can
+   help, and Show details only where the engine said more than the sentence or
+   the row's line is cut short. The side pane beside it, and the footer. The
+   side pane's list is the one place to pick: every format and tool for the
+   selection, one click each. Only while the pane is folded does the footer
+   have **Convert…** in the accent ("Convert 5 files…" for several), which
+   opens the list over the window and never converts or opens a dialog by
+   itself; with the pane open, Enter, Ctrl+Enter and the row menu's Convert
+   to… and Tools… put the keyboard on the pane's list instead. A
+   disabled Convert
+   says why in its tooltip, and a selection that shares no format says so in
+   the footer ("These files don't share a format. Select one kind."). A drop,
+   Add files, a paste or Open with lists the files and selects the new ones,
+   and nothing opens over them; the window draws no wheel. The footer then
+   reads "Added 2 files." for three seconds before the count of the
+   selection takes its place.
+   - **Suggestions.** A JPG over 2 MB and a large video get Make smaller; other
+     kinds get the conversion their rule names. Formats come in the order
+     people use them: photos JPG, PNG, WEBP, PDF; video MP4, MOV, MKV, WEBM,
+     GIF, then sound alone; sound MP3, M4A, WAV, FLAC; documents PDF, DOCX.
+   - **The side pane's list** fills the pane under its "Convert to" label and
+     scrolls inside it: Kiln's suggestion first and outlined (Make smaller
+     when it is the suggestion), the common formats for the kind, the rest
+     under an "Other formats" heading, then "Tools" (Make smaller first there
+     otherwise). Rows are 36 DIPs, 4 apart, headings 20 DIPs in BodyStrong in
+     the secondary colour, 12 DIPs above. A format with something to set has
+     a 28-DIP subtle Options button with the Settings glyph at its row's
+     right edge ("Options for PDF"), reached by Tab or Right. The mouse wheel,
+     the arrows, Page Up and Down, Home and End move through it and keep the
+     focused row in view; a divider marks where it is cut, as a dialog's
+     body has. A short pane gives up its picture, then its facts, keeping at
+     least three rows of the list.
+   - **A format waiting on a helper app** that isn't installed is a row of
+     the list in the disabled text, its words "Needs LibreOffice", after the
+     formats that can run and under Other formats. It takes no press, no
+     focus and no Enter, and UI Automation reads it as a disabled button
+     ("Convert to PDF, Needs LibreOffice"). The pane's Get button ("Get
+     LibreOffice") is under the list when one helper is missing. A format a
+     file can't become at all isn't listed.
+   - **Several files of one kind:** what every one of them can become, a
+     file already in a format counting for it; the row's words say how many
+     are left alone ("1 file is already PNG"). With nothing in common, an
+     info InfoBar ("These files have no format in common.") over a button
+     per format ("Select the 2 PNG files").
+   - **Several kinds selected:** the pane's heading is "Select one kind to
+     convert", over subtle buttons that say what they do, one per kind
+     ("Select the 2 photos", "Select the video"), as rows of the same list
+     filling the pane. The drop's InfoBar goes once the selection changes
+     or a conversion starts.
+   - **Nothing selected:** the pane shows Segoe Fluent's Page glyph at 48 DIPs
+     in the secondary colour; the K stays the brand's mark.
+   - **A saved result** can be undone: Move new file to Recycle Bin, on the
+     Saved bar and in the row's menu. Only the files that job made go, never a
+     listed file's original, by way of the Recycle Bin (a drive without one
+     gets Windows' own warning), and the row is ready to convert again.
+3. **The list of formats over the window**, for a folded pane: the footer's
+   Convert…, a row's Convert to… and Tools…, and Ctrl+Enter open one grouped
+   list: 360 DIPs, rows snapped, scroll indicator at rest, group
+   headings, a footer row "Options for JPG…", always usable, to the left of
+   the pane and never over it, on the content layer and above the footer,
+   scrolling inside that. **The drag-wheel** is the only ring: one flat ring
+   of format codes, Make smaller and More as a glyph over a caption, each
+   kind's formats a group with a 6-DIP gap where the kind changes (only when
+   the formats are of more than one kind), the lit segment solid jade, and the
+   hub, in the base out to the ring so no gap shows what is behind the wheel,
+   with the file's thumbnail and "JPG → PNG". Its More opens the same list
+   beside the ring at 300 DIPs.
 4. **Dialogs.** Make smaller, Resize, a conversion's options, Help, Details and
-   Kiln's questions are ContentDialogs in the window.
+   Kiln's questions are ContentDialogs in the window. A video's Quality is its
+   radio buttons alone (Small, High, Best, "Original (copies the video as it
+   is)"); there is no second Quality drop-down under More options. Help lists
+   every shortcut (Enter, Space, Delete, Ctrl+Enter, Shift+F10, Ctrl+A, Esc,
+   Ctrl+O, Ctrl+V, Ctrl+Z, Ctrl+, and F1) and has a Drag-wheel section saying
+   where to turn it on.
 5. **Settings.** One page of cards: Appearance, Saving, Quality, Drag-wheel,
    Helper apps and About.
 
@@ -287,7 +359,9 @@ In short:
   focus visual only for the keyboard.
 - Narrator reads each control by its role and name, a card's note as the
   control's help text, a dialog's text as it opens, and InfoBars and estimates
-  as they change.
+  as they change. The tree is in the order things are drawn: the pane's Folder
+  link with its facts, before the heading under them. The credit's text reads
+  "Made with love by" (the line on screen keeps its heart).
 - Per-monitor DPI: every size is in DIPs, and glyphs and 1-DIP lines land on
   whole pixels at 100, 125, 150 and 200%.
 - Windows' Text size grows every text style; controls grow to fit their words,
@@ -303,7 +377,8 @@ words, the thing itself named.
 - Files are called by one word for their kind: **photo**, **video**, **sound**,
   **document**. A format's description starts with a capital and has no article
   ("Photo that opens anywhere"). A link that gets something names it ("Get
-  FFmpeg"), never "Get it". The longest side of a picture is "Longest side".
+  FFmpeg"), never "Get it". The longest side of a picture is "Longest side";
+  Settings' size rows are "Largest photo size" and "Largest video size".
 - Tools say what they do: Remove borders, Remove black bars, Remove silence at
   the ends, Remove black at the ends, Cut in half, Save each page as a PDF,
   Merge.
@@ -320,6 +395,7 @@ words, the thing itself named.
 | Make smaller | save a copy in the same format at or under a size | compress |
 | Save | put a result in its folder: next to the original, in the folder chosen in Settings, or in Documents\Kiln results | export |
 | Remove | take a row out of the list (the file is untouched) | delete |
+| Move new file to Recycle Bin | undo a finished conversion: the file Kiln made goes to the Recycle Bin, the original stays | delete, undo |
 | Clear list | remove every row | reset |
 | Retry | run the row's last job again | redo |
 | Cancel | stop a running job (the button on its row; the footer's accent button never means stop), or close a dialog without acting | abort |

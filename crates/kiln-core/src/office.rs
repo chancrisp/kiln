@@ -34,7 +34,7 @@ pub const OFFICE_TO_PDF: bool = false;
 /// The Office apps Kiln may convert with: those installed while
 /// [`OFFICE_TO_PDF`] is on, none while it is off.
 pub fn usable() -> Installed {
-    if OFFICE_TO_PDF {
+    if OFFICE_TO_PDF && !no_helpers_asked() {
         find_installed()
     } else {
         Installed::default()
@@ -50,6 +50,26 @@ fn no_office_asked() -> bool {
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
     {
         std::env::var_os(NO_OFFICE).is_some()
+    }
+    #[cfg(not(any(debug_assertions, feature = "test-hooks")))]
+    {
+        false
+    }
+}
+
+/// Set in tests to make Kiln behave as if none of the helpers were
+/// installed: Pandoc, LibreOffice, Calibre and Office.
+pub const NO_HELPERS: &str = "KILN_TEST_NO_HELPERS";
+
+/// The backends [`NO_HELPERS`] hides.
+pub(crate) const HELPERS: [&str; 4] = ["pandoc", "libreoffice", "calibre", "office"];
+
+/// Whether [`NO_HELPERS`] is set. Read only by a debug or test-hooks build,
+/// as [`NO_OFFICE`] is; a shipped one reads it as unset.
+pub(crate) fn no_helpers_asked() -> bool {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    {
+        std::env::var_os(NO_HELPERS).is_some()
     }
     #[cfg(not(any(debug_assertions, feature = "test-hooks")))]
     {

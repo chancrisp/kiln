@@ -321,6 +321,34 @@ fn merge_video_end_to_end() {
 }
 
 #[test]
+fn merge_video_with_one_silent_clip() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.mp4");
+    let b = dir.path().join("b.mp4");
+    fs::copy(sample_for("mp4"), &a).unwrap();
+    // The same clip without its sound, as a screen recording would be.
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&a)
+        .args(["-an", "-sn", "-c:v", "copy"])
+        .arg(&b)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_eq!(probe(&b).audio, 0);
+    let out = run(Tool::Merge, &[a, b.clone()], &dir).unwrap();
+    let p = probe(&out[0]);
+    assert_eq!((p.video, p.audio), (1, 1));
+    assert!((p.duration - 2.0).abs() < 0.25, "lasts {}", p.duration);
+    // Both silent: a silent merge.
+    let c = dir.path().join("c.mp4");
+    fs::copy(&b, &c).unwrap();
+    let out = run(Tool::Merge, &[b, c], &dir).unwrap();
+    let p = probe(&out[0]);
+    assert_eq!((p.video, p.audio), (1, 0));
+}
+
+#[test]
 fn merge_documents_keeps_both() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("first.md");

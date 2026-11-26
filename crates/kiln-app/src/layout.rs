@@ -681,6 +681,8 @@ pub struct FooterRow {
     /// words beside the status.
     pub add_glyph_only: bool,
     pub clear: Rect,
+    /// Convert…, 0 wide while the side pane shows: the pane's list is the
+    /// way to every format then.
     pub convert: Rect,
     /// The credit under the status, where there is room for it
     /// ([`crate::credit::in_footer`]).
@@ -709,13 +711,19 @@ pub fn footer_row_for(footer: &Rect, convert_w: f32) -> FooterRow {
     } else {
         ADD_FILES_WIDTH
     };
-    let mut right = footer.right() - FOOTER_PAD;
+    let edge = footer.right() - FOOTER_PAD;
+    let mut right = edge;
     let mut next = |w: f32| {
         let r = Rect::new(right - w, y, w, BUTTON_HEIGHT);
         right = r.x - FOOTER_GAP;
         r
     };
-    let convert = next(convert_w);
+    // No Convert (`convert_w` 0) takes no room: Clear list is last.
+    let convert = if convert_w > 0.0 {
+        next(convert_w)
+    } else {
+        Rect::new(edge, y, 0.0, BUTTON_HEIGHT)
+    };
     let clear = next(CLEAR_WIDTH);
     let add = next(add_w);
     let left = footer.x + FOOTER_PAD;
@@ -1833,7 +1841,7 @@ pub enum SheetControl {
     /// [`Knob::Preset`] in row `r`.
     Preset(usize, Preset),
     /// One of the sound or video Quality radio buttons, by its place:
-    /// Small, High, Best and, for video, Original (no re-encode).
+    /// Small, High, Best and, for video, Original (copies the video as it is).
     Tune(usize),
     /// A knob's line under More options: its value, stepped.
     Step(usize),
@@ -1879,6 +1887,8 @@ pub struct SheetShape {
     pub notes: usize,
     /// Whether there is an estimate to show in its card.
     pub card: bool,
+    /// Whether the card has its second line (S-3).
+    pub detail: bool,
     /// How far the content is scrolled.
     pub scroll: f32,
 }
@@ -1900,11 +1910,12 @@ pub struct SheetLayout {
     /// "Quality", over its radio buttons.
     pub heading: Option<Rect>,
     /// The Quality radio buttons: Small, High, Best, and for video
-    /// Original (no re-encode).
+    /// Original (copies the video as it is).
     pub radios: Vec<kit::RadioParts>,
-    /// The estimate card, and its line.
+    /// The estimate card, its size line and its second line.
     pub card: Option<Rect>,
     pub result: Rect,
+    pub detail: Rect,
     pub expander: Option<kit::ExpanderParts>,
     /// The lines under More options while it is open: each control, its
     /// label and its stepper.
@@ -1924,7 +1935,9 @@ pub const SHEET_LINE: f32 = 40.0;
 pub const SHEET_STEP_WIDTH: f32 = 168.0;
 /// The estimate card's padding across and down: 16 x 12 as every other
 /// card has it.
-pub const SHEET_CARD_PAD: (f32, f32) = (16.0, 12.0);
+pub const SHEET_CARD_PAD: (f32, f32) = kit::RESULT_CARD_PAD;
+/// The result card's second line in the options dialog: one Caption line.
+pub const SHEET_DETAIL: f32 = 16.0;
 /// The dialog's title line: Subtitle text.
 pub const SHEET_TITLE: f32 = 28.0;
 
@@ -1972,6 +1985,7 @@ pub fn sheet_shape(knobs: &[Knob]) -> SheetShape {
         more_open: false,
         notes: 0,
         card: true,
+        detail: true,
         scroll: 0.0,
     }
 }
@@ -1998,7 +2012,8 @@ pub fn options_dialog(size: (f32, f32), s: &SheetShape) -> SheetLayout {
         0 => 0.0,
         n => n as f32 * kit::RADIO_ROW + (n - 1) as f32 * kit::RADIO_ROW_GAP,
     };
-    let card_h = 2.0 * SHEET_CARD_PAD.1 + line;
+    let detail_h = if s.detail { SHEET_DETAIL } else { 0.0 };
+    let card_h = kit::result_card_height(detail_h);
     let more_h = if s.more_open {
         s.more.len() as f32 * SHEET_LINE + 8.0
     } else {
@@ -2046,16 +2061,13 @@ pub fn options_dialog(size: (f32, f32), s: &SheetShape) -> SheetLayout {
     }
     let mut card = None;
     let mut result = Rect::default();
+    let mut detail = Rect::default();
     if s.card {
         y += gap;
-        let r = Rect::new(c.x, y, c.w, card_h);
-        result = Rect::new(
-            r.x + SHEET_CARD_PAD.0,
-            r.y + SHEET_CARD_PAD.1,
-            r.w - 2.0 * SHEET_CARD_PAD.0,
-            line,
-        );
-        card = Some(r);
+        let r = kit::result_card(c.x, y, c.w, detail_h);
+        result = r.size;
+        detail = r.detail;
+        card = Some(r.card);
         y += card_h;
     }
     let mut expander = None;
@@ -2097,6 +2109,7 @@ pub fn options_dialog(size: (f32, f32), s: &SheetShape) -> SheetLayout {
         radios,
         card,
         result,
+        detail,
         expander,
         lines,
         controls,
@@ -2142,7 +2155,7 @@ impl InfoShape {
 /// What the side pane shows, as far as its geometry goes: which parts it
 /// has, how tall the ones that hold wrapped text are, and how many buttons
 /// it has (the count of its controls that are buttons).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InspectorShape {
     /// Nothing selected: the mark in the hero's place, then a title
     /// `title_h` tall and the key hint `hint_h` tall, each wrapped.
@@ -2150,15 +2163,12 @@ pub enum InspectorShape {
     /// One file nothing has been done to. `what_h` is the height of why it
     /// has nothing to offer, wrapped (0 for a healthy file, which has no
     /// line there); `facts` the labelled facts; Make smaller's row when
-    /// `smaller`; `targets` the formats offered; `more` how wide More's
-    /// words are, when it follows them. Then its `buttons`, where the
+    /// its `list` of formats and tools. Then its `buttons`, where the
     /// formats would be: Get, for a file waiting on its helper app.
     Waiting {
         what_h: f32,
         facts: usize,
-        smaller: bool,
-        targets: usize,
-        more: Option<f32>,
+        list: PaneList,
         buttons: usize,
     },
     /// A running job: what it is doing, the percentage in the Title size
@@ -2177,18 +2187,141 @@ pub enum InspectorShape {
     /// buttons, then the file.
     Failed { info: InfoShape },
     /// Several files: their kinds under the title, the InfoBar saying why
-    /// they share no format (`info`), Make smaller's row when `smaller`,
-    /// and `targets` rows: the formats they share or, when they share
-    /// none, the kinds offered. `more` how wide More's words are, when it
-    /// follows the shared formats; then its `buttons`: Get, when they all
-    /// wait on one helper app.
+    /// they share no format (`info`), and their `list`: the formats they
+    /// share and the tools or, when they share none, the kinds offered as
+    /// its rows; then its `buttons`: Get, when they all wait on one helper
+    /// app.
     Several {
         info: Option<InfoShape>,
-        smaller: bool,
-        targets: usize,
-        more: Option<f32>,
+        list: PaneList,
         buttons: usize,
     },
+}
+
+/// The side pane's list of what the selection can become, one scrolling
+/// region: Make smaller first when it is the suggestion, the `targets`
+/// formats, the last `others` of them under "Other formats", then under
+/// "Tools" Make smaller (`smaller_in_tools`) and the `tools`. `settable`
+/// says which formats have an Options button.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PaneList {
+    pub smaller_first: bool,
+    pub targets: usize,
+    pub others: usize,
+    pub settable: Vec<bool>,
+    pub smaller_in_tools: bool,
+    pub tools: usize,
+}
+
+impl PaneList {
+    /// The list for a pane's formats, how many of them are other formats,
+    /// how many tools, and where Make smaller goes, if it applies.
+    pub fn of(
+        targets: &[crate::inspector::Target],
+        others: usize,
+        tools: usize,
+        smaller: bool,
+        smaller_in_tools: bool,
+    ) -> Self {
+        PaneList {
+            smaller_first: smaller && !smaller_in_tools,
+            targets: targets.len(),
+            others: others.min(targets.len()),
+            settable: targets.iter().map(|t| t.settable).collect(),
+            smaller_in_tools: smaller && smaller_in_tools,
+            tools,
+        }
+    }
+
+    /// Whether it has no row at all.
+    pub fn is_empty(&self) -> bool {
+        !self.smaller_first && self.targets == 0 && !self.smaller_in_tools && self.tools == 0
+    }
+
+    /// How tall it is whole, top to bottom.
+    pub fn height(&self) -> f32 {
+        list_rows(self, 0.0).3
+    }
+}
+
+/// A heading inside the side pane's list.
+pub const LIST_HEADING: f32 = 20.0;
+
+/// The gap between two rows of the side pane's list.
+const LIST_GAP: f32 = 4.0;
+
+/// The gap over a heading inside the list.
+const LIST_HEADING_GAP: f32 = 12.0;
+
+/// The fewest rows the list keeps in view before the preview and the
+/// facts give way.
+pub const LIST_MIN_ROWS: usize = 3;
+
+/// A format row's Options button: square, at the row's right edge.
+pub const ROW_OPTIONS: f32 = 28.0;
+
+/// Where `list`'s parts go from `top`, as offsets the list hasn't been
+/// scrolled by: Make smaller (first or under Tools), each format, each
+/// tool, the headings, and the whole height.
+#[allow(clippy::type_complexity)]
+fn list_rows(
+    list: &PaneList,
+    top: f32,
+) -> (
+    Option<f32>,
+    Vec<f32>,
+    Vec<f32>,
+    f32,
+    Vec<(f32, &'static str)>,
+) {
+    // Each line in order: a heading, or a row (Make smaller, a format, a
+    // tool). A row follows 4 DIPs after what is above it, a heading 12.
+    enum Line {
+        Heading(&'static str),
+        Smaller,
+        Target,
+        Tool,
+    }
+    let common = list.targets - list.others.min(list.targets);
+    let mut lines = vec![];
+    if list.smaller_first {
+        lines.push(Line::Smaller);
+    }
+    for k in 0..list.targets {
+        if k == common && list.others > 0 {
+            lines.push(Line::Heading(crate::inspector::OTHER_FORMATS));
+        }
+        lines.push(Line::Target);
+    }
+    if list.smaller_in_tools || list.tools > 0 {
+        lines.push(Line::Heading(crate::inspector::TOOLS));
+        if list.smaller_in_tools {
+            lines.push(Line::Smaller);
+        }
+        lines.extend((0..list.tools).map(|_| Line::Tool));
+    }
+    let (mut smaller, mut targets, mut tools, mut headings) = (None, vec![], vec![], vec![]);
+    let mut y = top;
+    for (i, line) in lines.iter().enumerate() {
+        let first = i == 0;
+        match line {
+            Line::Heading(words) => {
+                y += if first { 0.0 } else { LIST_HEADING_GAP };
+                headings.push((y, *words));
+                y += LIST_HEADING;
+            }
+            row => {
+                y += if first { 0.0 } else { LIST_GAP };
+                match row {
+                    Line::Smaller => smaller = Some(y),
+                    Line::Target => targets.push(y),
+                    _ => tools.push(y),
+                }
+                y += TARGET_HEIGHT;
+            }
+        }
+    }
+    (smaller, targets, tools, y - top, headings)
 }
 
 /// Where the side pane's parts go. A part the shape doesn't have, or that
@@ -2224,9 +2357,23 @@ pub struct InspectorLayout {
     pub label: Option<Rect>,
     /// Make smaller's row, first under the label.
     pub smaller: Option<Rect>,
-    /// One rect per target, [`TARGET_HEIGHT`] tall, however many fit.
+    /// One rect per target, [`TARGET_HEIGHT`] tall. In the side pane's
+    /// scrolling list every one is placed, where the list's scroll puts
+    /// it: one outside `list` is out of view.
     pub targets: Vec<Rect>,
-    pub more: Option<Rect>,
+    /// Each target's Options button, for a format that has options.
+    pub target_options: Vec<Option<Rect>>,
+    /// One rect per tool, as the targets are.
+    pub tools: Vec<Rect>,
+    /// The headings inside the list: "Other formats", "Tools".
+    pub headings: Vec<(Rect, &'static str)>,
+    /// The list's visible region, which it scrolls inside; `None` for a
+    /// pane with no list (a finished file's Convert again is laid out
+    /// whole, not scrolled).
+    pub list: Option<Rect>,
+    /// How tall the whole list is, and how far it is scrolled.
+    pub list_height: f32,
+    pub list_scroll: f32,
     /// One slot for each of the shape's `buttons`, in reading order, so a
     /// slot is never drawn as a button that isn't there. A slot that
     /// doesn't fit across the rect is left out, so a rect narrower than
@@ -2284,14 +2431,12 @@ pub const INFO_LINES: usize = 5;
 
 /// The shape of what `model` shows. Each text that wraps is measured with
 /// `measure`: its height in DIPs as it wraps (`Wrapped`). `nothing` is
-/// what Nothing says under its title: the key hint. `more_w` is how wide
-/// More's words are; `button_w` how wide a button saying a label is. The
-/// buttons are the controls that aren't a format, a kind, Make smaller or
-/// More.
+/// what Nothing says under its title: the key hint. `button_w` is how wide
+/// a button saying a label is. The buttons are the controls that aren't a
+/// format, a kind or Make smaller.
 pub fn inspector_shape(
     model: &Inspector,
     nothing: &str,
-    more_w: f32,
     measure: &dyn Fn(&str, Wrapped) -> f32,
     button_w: &dyn Fn(&str) -> f32,
 ) -> InspectorShape {
@@ -2303,8 +2448,9 @@ pub fn inspector_shape(
             !matches!(
                 c,
                 InspectorControl::Target(_)
+                    | InspectorControl::TargetOptions(_)
+                    | InspectorControl::Tool(_)
                     | InspectorControl::Kind(_)
-                    | InspectorControl::More
                     | InspectorControl::Folder
                     | InspectorControl::Smaller
             )
@@ -2342,9 +2488,11 @@ pub fn inspector_shape(
         Inspector::Waiting {
             facts,
             targets,
-            more,
+            others,
+            tools,
             reason,
             smaller,
+            smaller_in_tools,
             ..
         } => InspectorShape::Waiting {
             what_h: wrapped(
@@ -2352,9 +2500,7 @@ pub fn inspector_shape(
                 Wrapped::Body(BODY_LINES),
             ),
             facts: facts.len(),
-            smaller: *smaller,
-            targets: targets.len(),
-            more: more.then_some(more_w),
+            list: PaneList::of(targets, *others, tools.len(), *smaller, *smaller_in_tools),
             buttons: buttons.len(),
         },
         Inspector::Converting { percent, left, .. } => InspectorShape::Converting {
@@ -2371,20 +2517,23 @@ pub fn inspector_shape(
         },
         Inspector::Several {
             targets,
-            more,
+            others,
+            tools,
             offered,
             smaller,
+            smaller_in_tools,
             ..
         } => InspectorShape::Several {
             info: info(false),
-            smaller: *smaller,
             // The shared formats, or with none, each kind to narrow to.
-            targets: if targets.is_empty() {
-                offered.len()
+            list: if targets.is_empty() {
+                PaneList {
+                    targets: offered.len(),
+                    ..PaneList::default()
+                }
             } else {
-                targets.len()
+                PaneList::of(targets, *others, tools.len(), *smaller, *smaller_in_tools)
             },
-            more: more.then_some(more_w),
             buttons: buttons.len(),
         },
     }
@@ -2413,13 +2562,24 @@ pub fn inspector_layout_titled(
     shape: &InspectorShape,
     title: Option<f32>,
 ) -> InspectorLayout {
+    inspector_layout_at(r, shape, title, 0.0)
+}
+
+/// [`inspector_layout_titled`] with its list scrolled `scroll` DIPs down,
+/// as far as the list goes.
+pub fn inspector_layout_at(
+    r: &Rect,
+    shape: &InspectorShape,
+    title: Option<f32>,
+    scroll: f32,
+) -> InspectorLayout {
     for (hero, facts) in [(true, true), (false, true)] {
-        let (layout, whole) = inspector_stack(r, shape, hero, facts, title);
+        let (layout, whole) = inspector_stack(r, shape, hero, facts, title, scroll);
         if whole {
             return layout;
         }
     }
-    inspector_stack(r, shape, false, false, title).0
+    inspector_stack(r, shape, false, false, title, scroll).0
 }
 
 /// How tall the title is for `model`'s pane, when it is a file's name:
@@ -2456,6 +2616,7 @@ fn inspector_stack(
     hero: bool,
     facts: bool,
     title: Option<f32>,
+    scroll: f32,
 ) -> (InspectorLayout, bool) {
     let file_title = title.unwrap_or(INSPECTOR_TITLE);
     /// Parts stacked down the padded rect, each after a gap, except the
@@ -2492,7 +2653,6 @@ fn inspector_stack(
     }
 
     const LABEL: f32 = 16.0;
-    const MORE: f32 = 24.0;
     const LINE: f32 = 20.0;
     let inner = r.inset(PANEL_PADDING);
     let mut s = Stack {
@@ -2502,28 +2662,25 @@ fn inspector_stack(
         fits: true,
     };
     // The title's height, each text's under it (see `lines`), the facts,
-    // the InfoBar, Make smaller, the targets, how wide More is when it
-    // follows them, and the buttons.
+    // the InfoBar, the scrolling list (or a finished file's Make smaller
+    // and its formats, laid out whole) and the buttons.
     let none: Option<&InfoShape> = None;
-    let (title_h, heights, fact_count, info, smaller, targets, more, buttons) = match shape {
+    let (title_h, heights, fact_count, info, list, (smaller, targets), buttons) = match shape {
         InspectorShape::Nothing { title_h, hint_h } => {
-            (*title_h, vec![*hint_h], 0, none, false, 0, None, 0)
+            (*title_h, vec![*hint_h], 0, none, None, (false, 0), 0)
         }
         InspectorShape::Waiting {
             what_h,
             facts,
-            smaller,
-            targets,
-            more,
+            list,
             buttons,
         } => (
             file_title,
             vec![*what_h],
             *facts,
             none,
-            *smaller,
-            *targets,
-            *more,
+            Some(list),
+            (false, 0),
             *buttons,
         ),
         InspectorShape::Converting { figure, left } => {
@@ -2534,9 +2691,8 @@ fn inspector_stack(
                 vec![LINE, figure_h, INSPECTOR_BAR, left_h],
                 0,
                 none,
-                false,
-                0,
                 None,
+                (false, 0),
                 0,
             )
         }
@@ -2544,22 +2700,27 @@ fn inspector_stack(
             info,
             smaller,
             again,
-        } => (file_title, vec![], 0, Some(info), *smaller, *again, None, 0),
-        InspectorShape::Failed { info } => (file_title, vec![], 0, Some(info), false, 0, None, 0),
+        } => (
+            file_title,
+            vec![],
+            0,
+            Some(info),
+            None,
+            (*smaller, *again),
+            0,
+        ),
+        InspectorShape::Failed { info } => (file_title, vec![], 0, Some(info), None, (false, 0), 0),
         InspectorShape::Several {
             info,
-            smaller,
-            targets,
-            more,
+            list,
             buttons,
         } => (
             INSPECTOR_TITLE,
             vec![LINE],
             0,
             info.as_ref(),
-            *smaller,
-            *targets,
-            *more,
+            Some(list),
+            (false, 0),
             *buttons,
         ),
     };
@@ -2601,7 +2762,62 @@ fn inspector_stack(
     let mut label = None;
     let mut smaller_at = None;
     let mut rows = vec![];
-    if targets > 0 || smaller {
+    let mut target_options = vec![];
+    let mut tools_at = vec![];
+    let mut headings = vec![];
+    let (mut list_view, mut list_height, mut list_scroll) = (None, 0.0, 0.0);
+    if let Some(list) = list.filter(|l| !l.is_empty()) {
+        // The label stays put; the list under it scrolls, filling the pane
+        // down to the buttons. It keeps room for a few rows, or the hero
+        // and then the facts give way.
+        label = s.place(16.0, LABEL);
+        let below = if buttons > 0 {
+            16.0 + BUTTON_HEIGHT
+        } else {
+            0.0
+        };
+        let top = s.y + 8.0;
+        let room = inner.bottom() - below - top;
+        let whole = list.height();
+        let least = whole
+            .min(LIST_MIN_ROWS as f32 * (TARGET_HEIGHT + LIST_GAP) - LIST_GAP)
+            .max(TARGET_HEIGHT);
+        if label.is_none() || room < least {
+            s.fits = false;
+            label = None;
+        } else {
+            let view = Rect::new(inner.x, top, inner.w, room);
+            let scroll = scroll.clamp(0.0, (whole - room).max(0.0));
+            let (small, formats, tools, height, heads) = list_rows(list, top - scroll);
+            let at = |y: f32| Rect::new(inner.x, y, inner.w, TARGET_HEIGHT);
+            smaller_at = small.map(at);
+            rows = formats.into_iter().map(at).collect();
+            target_options = rows
+                .iter()
+                .zip(&list.settable)
+                .map(|(r, &settable)| {
+                    settable.then(|| {
+                        Rect::new(
+                            r.right() - 4.0 - ROW_OPTIONS,
+                            r.y + (r.h - ROW_OPTIONS) / 2.0,
+                            ROW_OPTIONS,
+                            ROW_OPTIONS,
+                        )
+                    })
+                })
+                .collect();
+            tools_at = tools.into_iter().map(at).collect();
+            headings = heads
+                .into_iter()
+                .map(|(y, words)| (Rect::new(inner.x, y, inner.w, LIST_HEADING), words))
+                .collect();
+            s.y = view.bottom();
+            s.placed = true;
+            list_view = Some(view);
+            list_height = height;
+            list_scroll = scroll;
+        }
+    } else if targets > 0 || smaller {
         label = s.place(16.0, LABEL);
         if smaller {
             smaller_at = s.place(8.0, TARGET_HEIGHT);
@@ -2621,18 +2837,6 @@ fn inspector_stack(
             label = None;
         }
     }
-    // More's hit area is its words and a link's room past them, as wide
-    // as the pointer, the focus ring and the tree all take it.
-    let more = more.and_then(|w| {
-        let line = s.place(4.0, MORE)?;
-        Some(Rect::new(
-            line.x,
-            line.y,
-            (w + LINK_PAD).min(line.w),
-            line.h,
-        ))
-    });
-
     // The buttons in a row, as many as fit across the padded width; a
     // finished or failed file's InfoBar's actions are its buttons.
     let in_bar = matches!(
@@ -2677,7 +2881,12 @@ fn inspector_stack(
         label,
         smaller: smaller_at,
         targets: rows,
-        more,
+        target_options,
+        tools: tools_at,
+        headings,
+        list: list_view,
+        list_height,
+        list_scroll,
         buttons: slots,
     };
     (layout, s.fits)
@@ -2717,6 +2926,36 @@ pub fn row_at(l: &Layout, x: f32, y: f32, scroll: f32) -> Option<usize> {
 /// come in from DirectWrite as numbers or a closure, so these stay pure.
 pub mod kit {
     use super::Rect;
+
+    /// The result card every dialog has (S-3): a card of its own padding,
+    /// its size line in Body Strong ("About 994 KB", or for Resize the
+    /// picture's new size), then a second line in Caption: what the
+    /// picture becomes and where the result is saved.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct ResultCard {
+        pub card: Rect,
+        pub size: Rect,
+        /// No taller than nothing when there is no second line.
+        pub detail: Rect,
+    }
+
+    /// The result card's padding across and down: 16 x 12, as every card.
+    pub const RESULT_CARD_PAD: (f32, f32) = (16.0, 12.0);
+
+    /// How tall the result card is with a second line `detail_h` tall.
+    pub fn result_card_height(detail_h: f32) -> f32 {
+        2.0 * RESULT_CARD_PAD.1 + LINE + detail_h
+    }
+
+    /// The result card at `(x, y)`, `w` wide, its second line `detail_h`
+    /// tall.
+    pub fn result_card(x: f32, y: f32, w: f32, detail_h: f32) -> ResultCard {
+        let card = Rect::new(x, y, w, result_card_height(detail_h));
+        let inner = (w - 2.0 * RESULT_CARD_PAD.0).max(0.0);
+        let size = Rect::new(x + RESULT_CARD_PAD.0, y + RESULT_CARD_PAD.1, inner, LINE);
+        let detail = Rect::new(size.x, size.bottom(), inner, detail_h);
+        ResultCard { card, size, detail }
+    }
 
     /// A button's text sits 12 in from either end; a glyph before it is
     /// 16 with 8 after it.
@@ -3439,6 +3678,14 @@ pub mod kit {
         }
     }
 
+    /// The rule drawn across dialog `l` where its content is cut at the
+    /// top, as (left, right, y), while the content is scrolled: the
+    /// divider the button band has, so a line scrolled half under the
+    /// title reads as scrolled, not cut. `None` at the top.
+    pub fn scroll_rule(l: &DialogLayout, scroll: f32) -> Option<(f32, f32, f32)> {
+        (scroll > 0.0).then(|| (l.rect.x, l.rect.right(), l.content.y))
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -3449,6 +3696,17 @@ pub mod kit {
                 && a.y >= b.y - 1e-3
                 && a.right() <= b.right() + 1e-3
                 && a.bottom() <= b.bottom() + 1e-3
+        }
+
+        #[test]
+        fn a_scrolled_dialog_has_a_rule_where_its_content_is_cut() {
+            let l = dialog((1100.0, 400.0), 28.0, 900.0, 2);
+            assert_eq!(scroll_rule(&l, 0.0), None, "at the top, none");
+            let (x0, x1, y) = scroll_rule(&l, 12.0).unwrap();
+            // Across the whole dialog, as the band's is, at the clip's top.
+            assert_eq!((x0, x1), (l.rect.x, l.rect.right()));
+            assert_eq!(y, l.content.y);
+            assert!(y > l.title.bottom());
         }
 
         #[test]
@@ -4600,22 +4858,6 @@ mod tests {
             rects.push(("result".into(), sh.result));
         }
         all_apart(&rects);
-
-        // The wheel pointed at from each corner: it stays whole and its
-        // shadow's room inside the content layer.
-        use crate::wheel::{place, R_OUTER, SHADOW_GAP};
-        let layer = content_layer(w, h, TITLE_BAR);
-        for extent in [R_OUTER] {
-            for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
-                let ((cx, cy), s) = place(x, y, layer, extent);
-                let r = extent * s;
-                assert!(s > 0.0 && s <= 1.0, "wheel scale {s} at {scale}");
-                for (c, lo, hi) in [(cx, layer.x, layer.right()), (cy, layer.y, layer.bottom())] {
-                    assert!(c - r >= lo + SHADOW_GAP - 0.01, "wheel {extent} at {scale}");
-                    assert!(c + r <= hi - SHADOW_GAP + 0.01, "wheel {extent} at {scale}");
-                }
-            }
-        }
     }
 
     #[test]
@@ -4825,9 +5067,6 @@ mod tests {
         assert_eq!(p.y - row.y, row.bottom() - p.bottom());
     }
 
-    /// How wide "More formats and tools" is as a link, near enough.
-    const MORE_W: f32 = 168.0;
-
     /// An InfoBar with a two-line message and `n` actions of the widths a
     /// pane's buttons have.
     fn bar(n: usize) -> InfoShape {
@@ -4847,17 +5086,19 @@ mod tests {
         // nothing under the file's name for a healthy file; the line
         // is there only for a reason.
         let waiting = |reason: Option<(String, crate::model::Tone)>| Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row: 0,
             facts: vec![],
             targets: vec![],
-            more: false,
             helper: None,
             reason,
             smaller: false,
         };
         let measure = |_: &str, _: Wrapped| 32.0;
         let button = |_: &str| 80.0;
-        let what_h = |m: Inspector| match inspector_shape(&m, "", 0.0, &measure, &button) {
+        let what_h = |m: Inspector| match inspector_shape(&m, "", &measure, &button) {
             InspectorShape::Waiting { what_h, .. } => what_h,
             other => panic!("{other:?}"),
         };
@@ -4879,9 +5120,11 @@ mod tests {
             InspectorShape::Waiting {
                 what_h: 32.0,
                 facts: 4,
-                smaller: true,
-                targets: 5,
-                more: Some(MORE_W),
+                list: PaneList {
+                    smaller_first: true,
+                    targets: 5,
+                    ..PaneList::default()
+                },
                 buttons: 0,
             },
             // A file waiting on its helper app: Get where its formats
@@ -4889,9 +5132,7 @@ mod tests {
             InspectorShape::Waiting {
                 what_h: 32.0,
                 facts: 4,
-                smaller: false,
-                targets: 0,
-                more: None,
+                list: PaneList::default(),
                 buttons: 1,
             },
             InspectorShape::Converting {
@@ -4910,9 +5151,11 @@ mod tests {
             InspectorShape::Failed { info: bar(3) },
             InspectorShape::Several {
                 info: None,
-                smaller: true,
-                targets: 5,
-                more: Some(MORE_W),
+                list: PaneList {
+                    smaller_first: true,
+                    targets: 5,
+                    ..PaneList::default()
+                },
                 buttons: 0,
             },
             InspectorShape::Several {
@@ -4920,9 +5163,10 @@ mod tests {
                     titled: false,
                     ..bar(0)
                 }),
-                smaller: false,
-                targets: 2,
-                more: None,
+                list: PaneList {
+                    targets: 2,
+                    ..PaneList::default()
+                },
                 buttons: 0,
             },
         ]
@@ -4932,6 +5176,7 @@ mod tests {
     /// line: an InfoBar stands as one, and a row of buttons as its first.
     fn standing(l: &InspectorLayout) -> Vec<(String, Rect)> {
         let mut parts = vec![];
+        let mut inside: Vec<(String, Rect)> = vec![];
         let bar = l.info.as_ref().map(|b| ("info".to_string(), b.rect));
         parts.push(("hero".to_string(), l.hero));
         parts.push(("title".to_string(), l.title));
@@ -4945,14 +5190,93 @@ mod tests {
         parts.extend(numbered("fact", &l.facts));
         parts.extend(bar);
         parts.extend(l.label.map(|r| ("label".to_string(), r)));
-        parts.extend(l.smaller.map(|r| ("smaller".to_string(), r)));
-        parts.extend(numbered("target", &l.targets));
-        parts.extend(l.more.map(|r| ("more".to_string(), r)));
+        // The scrolling list stands as its region, and its rows in view
+        // inside it; one scrolled past is out of view, not out of place.
+        let shown = |r: &Rect| {
+            l.list
+                .is_none_or(|v| r.y >= v.y && r.bottom() <= v.bottom())
+        };
+        if l.list.is_none() {
+            parts.extend(l.smaller.map(|r| ("smaller".to_string(), r)));
+            parts.extend(numbered("target", &l.targets));
+        }
+        parts.extend(l.list.map(|r| ("list".to_string(), r)));
+        for (name, r) in l
+            .smaller
+            .iter()
+            .map(|r| ("smaller".to_string(), *r))
+            .chain(numbered("target", &l.targets))
+            .chain(numbered("tool", &l.tools))
+        {
+            if l.list.is_some() && shown(&r) {
+                inside.push((name, r));
+            }
+        }
         if l.info.is_none() {
             parts.extend(l.buttons.first().map(|r| ("button".to_string(), *r)));
         }
         parts.retain(|(_, r)| r.h > 0.0);
+        // The rows in view stand in order inside the list.
+        if let Some(at) = parts.iter().position(|(n, _)| n == "list") {
+            parts.splice(at + 1..at + 1, inside);
+            parts.remove(at);
+        }
         parts
+    }
+
+    #[test]
+    fn at_880_by_600_the_pane_keeps_its_list_filling_it_and_gives_up_the_picture_first() {
+        // The default window: a file that can become twenty formats, with
+        // tools. The list fills the pane under its label, shows at least a
+        // few rows, and scrolls for the rest.
+        let r = layout(880.0, 600.0, 3).inspector.expect("a pane at 880");
+        let shape = InspectorShape::Waiting {
+            what_h: 0.0,
+            facts: 4,
+            list: PaneList {
+                smaller_first: true,
+                targets: 20,
+                others: 13,
+                settable: vec![true; 20],
+                smaller_in_tools: false,
+                tools: 4,
+            },
+            buttons: 0,
+        };
+        let l = inspector_layout(&r, &shape);
+        let view = l.list.expect("the list");
+        let inner = r.inset(PANEL_PADDING);
+        assert_eq!(view.bottom(), inner.bottom(), "down to the pane's foot");
+        let rows = (view.h / (TARGET_HEIGHT + 4.0)).floor() as usize;
+        assert!(rows >= LIST_MIN_ROWS, "{rows} rows in view");
+        assert!(l.list_height > view.h, "it scrolls");
+        // Too short for the picture as well: the picture went, the name
+        // and the list stayed.
+        let tall = inspector_layout(&Rect::new(r.x, r.y, r.w, 2000.0), &shape);
+        assert!(tall.hero.h > 0.0);
+        if l.hero.h == 0.0 {
+            assert!(l.title.h > 0.0);
+        }
+        // Every row is placed, one after the next, the headings between.
+        assert_eq!(l.targets.len(), 20);
+        assert_eq!(l.tools.len(), 4);
+        assert_eq!(
+            l.headings.iter().map(|(_, w)| *w).collect::<Vec<_>>(),
+            [crate::inspector::OTHER_FORMATS, crate::inspector::TOOLS]
+        );
+        assert!(l.headings[0].0.y > l.targets[6].bottom());
+        assert!(l.targets[7].y > l.headings[0].0.bottom());
+        // Each format with options has its button inside its row.
+        for (t, o) in l.targets.iter().zip(&l.target_options) {
+            let o = o.expect("an Options button");
+            assert!(o.x > t.x && o.right() <= t.right() && o.y >= t.y && o.bottom() <= t.bottom());
+        }
+        // Scrolled, everything moves up by as much, and no further than
+        // the end.
+        let scrolled = inspector_layout_at(&r, &shape, None, 10_000.0);
+        let most = l.list_height - view.h;
+        assert!((scrolled.list_scroll - most).abs() < 0.01);
+        assert!((l.targets[0].y - scrolled.targets[0].y - most).abs() < 0.01);
     }
 
     #[test]
@@ -5025,9 +5349,11 @@ mod tests {
         let shape = InspectorShape::Waiting {
             what_h: 0.0,
             facts: 2,
-            smaller: false,
-            targets: 2,
-            more: None,
+            list: crate::layout::PaneList {
+                smaller_first: false,
+                targets: 2,
+                ..crate::layout::PaneList::default()
+            },
             buttons: 0,
         };
         let one = inspector_layout(&r, &shape);
@@ -5045,10 +5371,12 @@ mod tests {
             _ => 20.0,
         };
         let waiting = Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
             row: 0,
             facts: vec![],
             targets: vec![],
-            more: false,
             helper: None,
             reason: None,
             smaller: false,
@@ -5074,9 +5402,11 @@ mod tests {
             &InspectorShape::Waiting {
                 what_h: 0.0,
                 facts: 4,
-                smaller: false,
-                targets: 0,
-                more: None,
+                list: crate::layout::PaneList {
+                    smaller_first: false,
+                    targets: 0,
+                    ..crate::layout::PaneList::default()
+                },
                 buttons: 0,
             },
         );
@@ -5223,16 +5553,17 @@ mod tests {
         assert!(smaller.y > label.bottom());
         assert!(l.targets[0].y >= smaller.bottom());
         assert_eq!(l.targets.len(), 5);
-        assert!(l.more.is_some());
         // Without it the formats come first.
         let without = inspector_layout(
             &r,
             &InspectorShape::Waiting {
                 what_h: 32.0,
                 facts: 4,
-                smaller: false,
-                targets: 5,
-                more: Some(MORE_W),
+                list: crate::layout::PaneList {
+                    smaller_first: false,
+                    targets: 5,
+                    ..crate::layout::PaneList::default()
+                },
                 buttons: 0,
             },
         );
@@ -5242,7 +5573,7 @@ mod tests {
 
     #[test]
     fn a_short_pane_gives_up_its_picture_and_facts_before_its_actions() {
-        let shape = every_shape()[1];
+        let shape = every_shape()[1].clone();
         let full = inspector_layout(&Rect::new(0.0, 0.0, 320.0, 2000.0), &shape);
         assert!(full.hero.h > 0.0 && full.facts.len() == 4);
         let mut saw_no_hero = false;

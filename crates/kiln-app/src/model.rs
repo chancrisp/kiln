@@ -282,19 +282,20 @@ pub fn sheet_notes(
     paths: &[PathBuf],
     to: &str,
     infos: Option<&[kiln_core::MediaInfo]>,
+    opts: &kiln_core::Options,
 ) -> Vec<String> {
     let infos = infos.filter(|i| i.len() == paths.len());
     let lists: Vec<Vec<String>> = paths
         .iter()
         .enumerate()
-        .map(|(k, path)| kiln.drops(path, to, infos.map(|i| &i[k])))
+        .map(|(k, path)| kiln.drops_with(path, to, infos.map(|i| &i[k]), opts))
         .collect();
     shared_notes(&lists)
 }
 
 /// Whether converting every one of `paths` to `to` makes its text only
 /// (`Registry::text_only`: a PDF laid out as another kind of document), so
-/// that the target reads "DOCX (text only)". A file that isn't a PDF becomes
+/// that the target reads "DOCX (text and structure)". A file that isn't a PDF becomes
 /// the target as itself, so one such file in the batch is enough to leave
 /// the label off; so is a file or target Kiln doesn't know, and no files.
 pub fn text_only_for(kiln: &Kiln, paths: &[PathBuf], to: &str) -> bool {
@@ -314,7 +315,13 @@ pub fn text_only_for(kiln: &Kiln, paths: &[PathBuf], to: &str) -> bool {
 /// facts haven't arrived, or the list doesn't hold, has no tracks yet, which
 /// leaves out what only the others are told: a missing note, not a false
 /// one. The sheet's own look at the files replaces these (`sheet_notes`).
-pub fn notes_from_rows(kiln: &Kiln, files: &FileList, paths: &[PathBuf], to: &str) -> Vec<String> {
+pub fn notes_from_rows(
+    kiln: &Kiln,
+    files: &FileList,
+    paths: &[PathBuf],
+    to: &str,
+    opts: &kiln_core::Options,
+) -> Vec<String> {
     let media: Vec<Option<&kiln_core::MediaInfo>> = paths
         .iter()
         .map(|p| {
@@ -323,13 +330,13 @@ pub fn notes_from_rows(kiln: &Kiln, files: &FileList, paths: &[PathBuf], to: &st
         })
         .collect();
     if media.iter().all(Option::is_none) {
-        return sheet_notes(kiln, paths, to, None);
+        return sheet_notes(kiln, paths, to, None, opts);
     }
     let infos: Vec<kiln_core::MediaInfo> = media
         .into_iter()
         .map(|m| m.cloned().unwrap_or_default())
         .collect();
-    sheet_notes(kiln, paths, to, Some(&infos))
+    sheet_notes(kiln, paths, to, Some(&infos), opts)
 }
 
 /// `text`, the drag-wheel's sentence, followed by the `drops` of the files
@@ -1091,17 +1098,44 @@ pub fn leave_due(modal: bool, ready: bool, close: bool, exporting: bool) -> Due 
     }
 }
 
+/// Undo for a finished conversion (section 5): the new file Kiln made goes
+/// to the Recycle Bin, never the original, and the row is ready to
+/// convert again. Its button and menu item.
+pub const RECYCLE_NEW: &str = "Move new file to Recycle Bin";
+
+/// What the status says once it went.
+pub fn recycled_line(name: &str) -> String {
+    format!("{name} is in the Recycle Bin. The original is as it was.")
+}
+
+/// What the status says when it didn't.
+pub const RECYCLE_FAILED: &str =
+    "Kiln couldn't move the new file to the Recycle Bin. It is still in its folder.";
+
+/// The files a finished row's job made that may go to the Recycle Bin:
+/// its saved results, less any that is a listed file's own original
+/// (`listed`). Empty for a row with none. Only what the job recorded is
+/// asked: the window thread never reads the disk, and a result that has
+/// gone since is passed over when the shell is asked to move it.
+pub fn recyclable(e: &Entry, listed: &[&Path]) -> Vec<PathBuf> {
+    let Some((_, outputs)) = e.saved() else {
+        return vec![];
+    };
+    outputs
+        .iter()
+        .filter(|o| !same_path(o, &e.path) && !listed.iter().any(|l| same_path(o, l)))
+        .cloned()
+        .collect()
+}
+
 /// What the footer's accent button says for a selection of `selected`
-/// rows: "Convert", or for several, "Convert 5 files" (UX-05); with the
-/// pane showing, the format it converts to as well (`to`, an extension):
-/// "Convert to JPG", "Convert 5 files to JPG".
-pub fn convert_label(selected: usize, to: Option<&str>) -> String {
-    let code = to.map(|ext| ext.trim_start_matches('.').to_ascii_uppercase());
-    match (selected, code) {
-        (0 | 1, None) => "Convert".to_owned(),
-        (n, None) => format!("Convert {n} files"),
-        (0 | 1, Some(code)) => format!("Convert to {code}"),
-        (n, Some(code)) => format!("Convert {n} files to {code}"),
+/// rows. It always opens the list of formats and tools, so it ends in an
+/// ellipsis, as a Windows button that asks more does: "Convert…",
+/// "Convert 5 files…" (UX-05, B-1).
+pub fn convert_label(selected: usize) -> String {
+    match selected {
+        0 | 1 => "Convert…".to_owned(),
+        n => format!("Convert {n} files…"),
     }
 }
 
@@ -1599,7 +1633,7 @@ impl Entry {
                 store_product: Some(product),
                 ..
             } => Some(store_label(product)),
-            // Show details is on every failure (UX-13).
+            // Show details where it has more to show (S-8).
             JobState::Failed { .. } if self.details(cut).is_some() => Some("Show details"),
             _ if self.held().is_some() => None,
             _ if self.saved().is_some() => Some(SHOW_IN_FOLDER),
@@ -1744,10 +1778,11 @@ impl Entry {
     /// plain line, and the engine's own words, empty
     /// when it had none. The plain line is the row's whole sentence; a
     /// file Kiln couldn't read is named in it, as "Kiln couldn't read
-    /// scan.pdf. It looks damaged, ...". Every failure has Show details
-    /// (UX-13), cut short on its row or not (`cut` is kept for the callers
-    /// that know it).
-    pub fn details(&self, _cut: bool) -> Option<(String, String, String)> {
+    /// scan.pdf. It looks damaged, ...". `None` when it would only say the
+    /// row's sentence again (S-8): there is Show details only where the
+    /// engine said more, or where the row's line is cut short (`cut`), so
+    /// the whole sentence is more to show.
+    pub fn details(&self, cut: bool) -> Option<(String, String, String)> {
         let JobState::Failed {
             details, engine, ..
         } = &self.job
@@ -1768,6 +1803,9 @@ impl Entry {
             None if repeats(said, &[&lead, &sentence]) => "",
             _ => said,
         };
+        if said.is_empty() && !cut {
+            return None;
+        }
         // A helper app's own words say whose they are; Kiln's own, or none,
         // are what happened.
         let heading = match engine {
@@ -2580,6 +2618,19 @@ impl FileList {
         self.entries.iter().position(|e| same_path(&e.path, path))
     }
 
+    /// The finished row for `path` is ready to convert again, its results
+    /// gone to the Recycle Bin. False for a row that isn't finished.
+    pub fn back_to_ready(&mut self, path: &Path) -> bool {
+        let Some(i) = self.index_of(path) else {
+            return false;
+        };
+        if !matches!(self.entries[i].job, JobState::Done { .. }) {
+            return false;
+        }
+        self.entries_mut()[i].job = JobState::Idle;
+        true
+    }
+
     /// Whether the row for `path` knows its file holds a subtitle track,
     /// so the wheel offers subtitle formats (spec 3.7).
     pub fn has_subtitles(&self, path: &Path) -> bool {
@@ -2990,6 +3041,9 @@ pub struct Missing {
     pub count: usize,
     /// This helper alone would make the file's PDF, which waits on it.
     pub makes_pdf: bool,
+    /// Every format that waits, lowercase, with the helper it waits on:
+    /// the side pane lists them greyed.
+    pub formats: Vec<(String, String)>,
 }
 
 impl Missing {
@@ -2999,6 +3053,7 @@ impl Missing {
             backend: backend.to_owned(),
             count,
             makes_pdf: false,
+            formats: vec![],
         }
     }
 }
@@ -3024,10 +3079,20 @@ fn offers(kiln: &Kiln, available: &Availability, path: &Path) -> (Vec<String>, O
                 .0
                 .iter()
                 .any(|f| f.ext == "pdf");
+        let mut formats: Vec<(String, String)> = vec![];
+        for (f, b) in &blocked {
+            let ext = f.ext.to_ascii_lowercase();
+            if !usable.iter().any(|u| u.ext.eq_ignore_ascii_case(&ext))
+                && !formats.iter().any(|(x, _)| *x == ext)
+            {
+                formats.push((ext, b.clone()));
+            }
+        }
         Missing {
             backend: backend.clone(),
             count: blocked.iter().filter(|(_, b)| b == backend).count(),
             makes_pdf,
+            formats,
         }
     });
     (usable.iter().map(|f| f.code()).collect(), missing)
@@ -3119,20 +3184,65 @@ pub struct ListedPaths {
     keys: HashSet<OsString>,
 }
 
-/// `p` as [`same_path`] compares it, to look up in a set.
+/// `p` as [`same_path`] compares it, to look up in a set: on Windows with
+/// its letters' case folded as NTFS folds them, so `É.jpg` and `é.jpg`, one
+/// file there, are one key.
 fn path_key(p: &Path) -> OsString {
-    if cfg!(windows) {
-        p.as_os_str().to_ascii_lowercase()
-    } else {
+    #[cfg(windows)]
+    {
+        fold_case(p.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
         p.as_os_str().to_owned()
     }
 }
 
+/// Whether `a` and `b` name one file: on Windows, as the file system
+/// compares names, without regard to case in any script.
 fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    if !cfg!(windows) {
+        return a == b;
+    }
+    let (x, y) = (a.as_os_str(), b.as_os_str());
+    if x.eq_ignore_ascii_case(y) {
+        return true;
+    }
+    // Two ASCII names that differ by more than case differ.
+    if x.as_encoded_bytes().is_ascii() && y.as_encoded_bytes().is_ascii() {
+        return false;
+    }
+    path_key(a) == path_key(b)
+}
+
+/// `s` in capitals by the file system's rules (`LCMapStringEx` without
+/// linguistic casing, the table NTFS compares names with): one UTF-16 unit
+/// for one, so `ß` stays `ß`. ASCII capitals if Windows can't map it.
+#[cfg(windows)]
+fn fold_case(s: &std::ffi::OsStr) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Globalization::{LCMapStringEx, LCMAP_UPPERCASE};
+    let wide: Vec<u16> = s.encode_wide().collect();
+    if wide.is_empty() {
+        return OsString::new();
+    }
+    let mut out = vec![0u16; wide.len()];
+    // "" is the invariant locale.
+    let n = unsafe {
+        LCMapStringEx(
+            windows::core::w!(""),
+            LCMAP_UPPERCASE,
+            &wide,
+            Some(&mut out),
+            None,
+            None,
+            windows::Win32::Foundation::LPARAM(0),
+        )
+    };
+    if n as usize == wide.len() {
+        OsString::from_wide(&out)
     } else {
-        a == b
+        s.to_ascii_uppercase()
     }
 }
 
@@ -3598,11 +3708,13 @@ pub fn human_size(bytes: u64) -> String {
     }
     let mut v = bytes as f64 / 1000.0;
     let mut unit = 0;
-    while v >= 1000.0 && unit < UNITS.len() - 1 {
+    // Compared as rounded, so 999,960 bytes is "1.0 MB", not "1000 KB",
+    // and 9,960 is "10 KB", not "10.0 KB".
+    while v >= 999.5 && unit < UNITS.len() - 1 {
         v /= 1000.0;
         unit += 1;
     }
-    if v < 10.0 {
+    if v < 9.95 {
         format!("{v:.1} {}", UNITS[unit])
     } else {
         format!("{v:.0} {}", UNITS[unit])
@@ -4631,36 +4743,51 @@ mod tests {
         let (dir, kiln) = setup();
         let docx = dir.path().join("report.docx");
         fs::write(&docx, b"PK\x03\x04rest of a zip").unwrap();
-        let md = dir.path().join("notes.md");
-        fs::write(&md, b"# Notes\n").unwrap();
+        let doc = dir.path().join("old.doc");
+        fs::write(
+            &doc,
+            b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1rest of a Word 97 file",
+        )
+        .unwrap();
+        let rst = dir.path().join("notes.rst");
+        fs::write(&rst, b"Notes\n=====\n").unwrap();
         let heic = dir.path().join("photo.heic");
         fs::write(&heic, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
         let neither = Availability::all().without(&["office", "libreoffice", "pandoc", "ffmpeg"]);
         let mut list = FileList::default();
-        list.add(&kiln, &neither, [docx.clone(), md.clone(), heic.clone()]);
+        list.add(
+            &kiln,
+            &neither,
+            [docx.clone(), doc.clone(), rst.clone(), heic.clone()],
+        );
         let row = |list: &FileList, p: &Path| list.entries()[list.index_of(p).unwrap()].clone();
 
-        // A DOCX: PDF comes first, and LibreOffice makes it, not Pandoc.
+        // A DOCX converts with Kiln's own engine, PDF included, so no
+        // helper is named for it.
         let d = row(&list, &docx);
-        assert!(d.targets.is_empty(), "{:?}", d.targets);
+        assert!(d.targets.iter().any(|t| t == "PDF"), "{:?}", d.targets);
+        // A Word 97 file: PDF comes first, and LibreOffice makes it, not
+        // Pandoc.
+        let w = row(&list, &doc);
+        assert!(w.targets.is_empty(), "{:?}", w.targets);
         assert_eq!(
-            d.missing.as_ref().map(|m| m.backend.as_str()),
+            w.missing.as_ref().map(|m| m.backend.as_str()),
             Some("libreoffice")
         );
         assert!(
-            d.detail().starts_with("Needs LibreOffice to make a PDF"),
+            w.detail().starts_with("Needs LibreOffice to make a PDF"),
             "{}",
-            d.detail()
+            w.detail()
         );
-        // A Markdown file needs Pandoc first, whatever it becomes; Pandoc
-        // alone doesn't make its PDF, so the row doesn't promise one.
-        let m = row(&list, &md);
+        // An RST file needs Pandoc first, whatever it becomes, its PDF
+        // included: Kiln's engine lays that out from what Pandoc writes.
+        let m = row(&list, &rst);
         assert_eq!(
             m.missing.as_ref().map(|m| m.backend.as_str()),
             Some("pandoc")
         );
         assert!(
-            m.detail().starts_with("Needs Pandoc to convert"),
+            m.detail().starts_with("Needs Pandoc to make a PDF"),
             "{}",
             m.detail()
         );
@@ -4669,8 +4796,8 @@ mod tests {
         assert!(h.detail().contains("FFmpeg"), "{}", h.detail());
         assert!(!h.detail().contains("FFprobe"), "{}", h.detail());
 
-        // With Pandoc, the DOCX converts to its formats and says PDF waits
-        // on LibreOffice.
+        // With Pandoc, the DOCX still converts to its formats, and the
+        // Word 97 one it writes waits on LibreOffice.
         let pandoc = Availability::all().without(&["office", "libreoffice", "ffmpeg"]);
         list.refresh_offers(&kiln, &pandoc);
         let d = row(&list, &docx);
@@ -4681,6 +4808,45 @@ mod tests {
             "{}",
             d.detail()
         );
+    }
+
+    #[test]
+    fn every_format_waiting_on_a_missing_helper_is_kept_with_its_helper_and_none_with_all_there() {
+        let (dir, kiln) = setup();
+        let docx = dir.path().join("report.docx");
+        fs::write(&docx, b"PK\x03\x04rest of a zip").unwrap();
+        let row = |list: &FileList| list.entries()[0].clone();
+        // Every helper there: nothing waits, so the pane greys nothing.
+        let mut list = FileList::default();
+        list.add(&kiln, &Availability::all(), [docx.clone()]);
+        let all = row(&list);
+        assert!(all.targets.iter().any(|t| t == "PDF"), "{:?}", all.targets);
+        assert!(all.missing.as_ref().is_none_or(|m| m.formats.is_empty()));
+        // Pandoc only: the PDF is Kiln's own and stays offered. Word 97
+        // waits on LibreOffice, isn't offered, and is kept with it; no
+        // format is both offered and waiting.
+        let pandoc = Availability::all().without(&["office", "libreoffice", "ffmpeg"]);
+        list.refresh_offers(&kiln, &pandoc);
+        let some = row(&list);
+        let formats = &some.missing.as_ref().expect("something waits").formats;
+        assert!(some.targets.iter().any(|t| t == "PDF"));
+        assert!(!some.targets.iter().any(|t| t == "DOC"));
+        assert!(
+            formats.contains(&("doc".to_owned(), "libreoffice".to_owned())),
+            "{formats:?}"
+        );
+        for (ext, _) in formats {
+            assert!(
+                !some.targets.iter().any(|t| t.eq_ignore_ascii_case(ext)),
+                "{ext} is offered and waiting"
+            );
+        }
+        // Back with every helper: nothing waits again.
+        list.refresh_offers(&kiln, &Availability::all());
+        assert!(row(&list)
+            .missing
+            .as_ref()
+            .is_none_or(|m| m.formats.is_empty()));
     }
 
     #[test]
@@ -4695,33 +4861,53 @@ mod tests {
             .iter()
             .map(|(f, b)| (f.code(), b.as_str()))
             .collect();
-        let on_lo = waits.iter().filter(|(_, b)| *b == "libreoffice").count();
+        let on = |helper: &str| waits.iter().filter(|(_, b)| *b == helper).count();
+        // Kiln's own engine does most of a DOCX's formats. Word 97 waits on
+        // LibreOffice, and MOBI and AZW3 on Calibre, which has more.
+        let (on_lo, on_calibre) = (on("libreoffice"), on("calibre"));
         assert!(!usable.is_empty(), "{waits:?}");
-        assert!(on_lo > 0 && on_lo < waits.len(), "{waits:?}");
+        assert!(on_lo > 0 && on_calibre > on_lo, "{waits:?}");
+        assert_eq!(on_lo + on_calibre, waits.len(), "{waits:?}");
         let mut list = FileList::default();
-        list.add(&kiln, &some, [docx]);
+        list.add(&kiln, &some, [docx.clone()]);
         let d = &list.entries()[0];
+        // The row names the helper most formats wait on, and counts only
+        // the formats waiting on it, not the one waiting on LibreOffice.
         assert_eq!(
             d.missing.as_ref().map(|m| (m.backend.as_str(), m.count)),
-            Some(("libreoffice", on_lo)),
+            Some(("calibre", on_calibre)),
             "{waits:?}"
         );
         // Task 18: what the file is and its size, then how many formats
         // wait on the helper.
-        let need = if on_lo == 1 {
+        let need = if on_calibre == 1 {
             "format needs"
         } else {
             "formats need"
         };
-        let want = format!("Word document · 17 bytes · {on_lo} {need} LibreOffice");
+        let want = format!("Word document · 17 bytes · {on_calibre} {need} Calibre");
         assert_eq!(d.detail(), want, "{waits:?}");
         // One is one format.
         let mut one = d.clone();
         one.missing.as_mut().unwrap().count = 1;
         assert!(
-            one.detail().ends_with(" · 1 format needs LibreOffice"),
+            one.detail().ends_with(" · 1 format needs Calibre"),
             "{}",
             one.detail()
+        );
+        // With Calibre there and LibreOffice not, the one format left
+        // waits on LibreOffice and the row counts just it.
+        let calibre = Availability::all().without(&["office", "libreoffice"]);
+        list.refresh_offers(&kiln, &calibre);
+        let d = &list.entries()[0];
+        assert_eq!(
+            d.missing.as_ref().map(|m| (m.backend.as_str(), m.count)),
+            Some(("libreoffice", 1))
+        );
+        assert!(
+            d.detail().ends_with(" · 1 format needs LibreOffice"),
+            "{}",
+            d.detail()
         );
     }
 
@@ -4833,6 +5019,45 @@ mod tests {
         list.entries_mut()[0].modified = None;
         assert_eq!(list.preview_arrived(&a, None), Some(0));
         assert_eq!(list.entries()[0].modified, None);
+    }
+
+    #[test]
+    fn a_name_in_another_case_is_the_same_file_in_any_script() {
+        let p = |s: &str| PathBuf::from(s);
+        assert!(same_path(&p(r"C:\x\a.JPG"), &p(r"c:\X\A.jpg")));
+        assert!(!same_path(&p(r"C:\x\a.jpg"), &p(r"C:\x\b.jpg")));
+        if cfg!(windows) {
+            assert!(same_path(&p(r"C:\Fotos\É.jpg"), &p(r"c:\fotos\é.JPG")));
+            assert!(same_path(&p(r"C:\Дом.mp3"), &p(r"C:\дом.mp3")));
+            // NTFS doesn't take ß for SS, so neither does Kiln.
+            assert!(!same_path(&p(r"C:\straße.mp3"), &p(r"C:\STRASSE.mp3")));
+            assert_eq!(path_key(&p(r"C:\É.jpg")), path_key(&p(r"c:\é.jpg")));
+            assert_ne!(path_key(&p(r"C:\ß.mp3")), path_key(&p(r"C:\SS.mp3")));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_added_again_in_another_case_is_one_row() {
+        let (dir, kiln) = setup();
+        let lower = dir.path().join("é.mp3");
+        fs::write(&lower, b"x").unwrap();
+        let upper = dir.path().join("É.mp3");
+        let mut list = FileList::default();
+        let r = list.add(&kiln, &Availability::all(), [lower, upper.clone()]);
+        assert_eq!((r.added, r.duplicates), (1, 1));
+        // Either spelling finds the one row.
+        assert_eq!(list.index_of(&upper), Some(0));
+        // A walk's files are looked up by key: the same.
+        let read = ReadFile {
+            path: upper,
+            size: 1,
+            modified: None,
+            check: FileCheck::Ok,
+        };
+        let r = list.add_read(&kiln, &Availability::all(), [read]);
+        assert_eq!((r.added, r.duplicates), (0, 1));
+        assert_eq!(list.len(), 1);
     }
 
     #[test]
@@ -5834,14 +6059,18 @@ mod tests {
             let paths: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
             text_only_for(&kiln, &paths, to)
         };
-        assert!(at(&["a.pdf"], "docx"));
-        assert!(at(&["a.pdf", "b.PDF"], "odt"));
+        assert!(at(&["a.pdf"], "md"));
+        assert!(at(&["a.pdf", "b.PDF"], "html"));
         assert!(at(&["a.pdf"], ".epub"));
-        // A file that isn't a PDF becomes an ODT as itself, not as its
+        // A file that isn't a PDF becomes an EPUB as itself, not as its
         // text: the label is for all the files or none.
-        assert!(!at(&["a.pdf", "b.md"], "odt"));
-        assert!(!at(&["b.md", "a.pdf"], "odt"));
-        assert!(!at(&["b.md"], "odt"));
+        assert!(!at(&["a.pdf", "b.md"], "epub"));
+        assert!(!at(&["b.md", "a.pdf"], "epub"));
+        assert!(!at(&["b.md"], "epub"));
+        // Word, OpenDocument and RTF keep a PDF's looks.
+        assert!(!at(&["a.pdf"], "docx"));
+        assert!(!at(&["a.pdf", "b.PDF"], "odt"));
+        assert!(!at(&["a.pdf"], "rtf"));
         // A PDF's pages, its text, and what Kiln doesn't know.
         assert!(!at(&["a.pdf"], "png"));
         assert!(!at(&["a.pdf"], "txt"));
@@ -5880,7 +6109,7 @@ mod tests {
         }
         let seed = |paths: &[&PathBuf], to: &str| {
             let paths: Vec<PathBuf> = paths.iter().map(|p| (*p).clone()).collect();
-            notes_from_rows(&kiln, &files, &paths, to)
+            notes_from_rows(&kiln, &files, &paths, to, &kiln_core::Options::default())
         };
         assert_eq!(
             seed(&[&clip], "mp4"),
@@ -5888,13 +6117,20 @@ mod tests {
         );
         assert_eq!(seed(&[&clip], "mp3"), [first_of_tracks(2)]);
         // A PDF needs no facts.
-        assert_eq!(seed(&[&doc], "docx"), [KEEPS_TEXT_ONLY]);
+        assert_eq!(seed(&[&doc], "md"), [KEEPS_TEXT_ONLY]);
         // A file whose facts haven't arrived says nothing yet, and so
         // nothing is said of the two: only what both are told.
         assert!(seed(&[&clip, &other], "mp4").is_empty());
         assert!(seed(&[&other], "mp4").is_empty());
         // A file the list doesn't hold has none either.
-        assert!(notes_from_rows(&kiln, &files, &[PathBuf::from("gone.mkv")], "mp4").is_empty());
+        assert!(notes_from_rows(
+            &kiln,
+            &files,
+            &[PathBuf::from("gone.mkv")],
+            "mp4",
+            &kiln_core::Options::default()
+        )
+        .is_empty());
     }
 
     #[test]
@@ -5910,32 +6146,90 @@ mod tests {
         };
         // A PDF's text laid out as a document needs nothing read.
         assert_eq!(
-            sheet_notes(&kiln, &one("a.pdf"), "docx", None),
+            sheet_notes(
+                &kiln,
+                &one("a.pdf"),
+                "md",
+                None,
+                &kiln_core::Options::default()
+            ),
             [KEEPS_TEXT_ONLY]
         );
-        assert!(sheet_notes(&kiln, &one("a.pdf"), "png", None).is_empty());
+        assert!(sheet_notes(
+            &kiln,
+            &one("a.pdf"),
+            "png",
+            None,
+            &kiln_core::Options::default()
+        )
+        .is_empty());
         // A video's tracks once its file is read, and nothing before.
         let read = [tracks(2, 1, false)];
-        assert!(sheet_notes(&kiln, &one("a.avi"), "mp4", None).is_empty());
+        assert!(sheet_notes(
+            &kiln,
+            &one("a.avi"),
+            "mp4",
+            None,
+            &kiln_core::Options::default()
+        )
+        .is_empty());
         assert_eq!(
-            sheet_notes(&kiln, &one("a.avi"), "mp4", Some(&read)),
+            sheet_notes(
+                &kiln,
+                &one("a.avi"),
+                "mp4",
+                Some(&read),
+                &kiln_core::Options::default()
+            ),
             [first_of_tracks(2), NO_SUBTITLES.to_owned()]
         );
         assert_eq!(
-            sheet_notes(&kiln, &one("a.avi"), "mp3", Some(&read)),
+            sheet_notes(
+                &kiln,
+                &one("a.avi"),
+                "mp3",
+                Some(&read),
+                &kiln_core::Options::default()
+            ),
             [first_of_tracks(2)]
         );
-        assert!(sheet_notes(&kiln, &one("a.avi"), "gif", Some(&read)).is_empty());
+        assert!(sheet_notes(
+            &kiln,
+            &one("a.avi"),
+            "gif",
+            Some(&read),
+            &kiln_core::Options::default()
+        )
+        .is_empty());
         // Where Kiln's own engines read a later track, as the job does not
         // say "the first".
         let skipped = [tracks(2, 1, true)];
         assert_eq!(
-            sheet_notes(&kiln, &one("a.mkv"), "mp4", Some(&skipped)),
+            sheet_notes(
+                &kiln,
+                &one("a.mkv"),
+                "mp4",
+                Some(&skipped),
+                &kiln_core::Options::default()
+            ),
             [NO_SUBTITLES]
         );
-        assert!(sheet_notes(&kiln, &one("a.mkv"), "mp3", Some(&skipped)).is_empty());
+        assert!(sheet_notes(
+            &kiln,
+            &one("a.mkv"),
+            "mp3",
+            Some(&skipped),
+            &kiln_core::Options::default()
+        )
+        .is_empty());
         assert_eq!(
-            sheet_notes(&kiln, &one("a.mkv"), "webm", Some(&skipped)),
+            sheet_notes(
+                &kiln,
+                &one("a.mkv"),
+                "webm",
+                Some(&skipped),
+                &kiln_core::Options::default()
+            ),
             [first_of_tracks(2), NO_SUBTITLES.to_owned()]
         );
         // Several files: what each of them is told. Files not all read
@@ -5943,19 +6237,40 @@ mod tests {
         let both = vec![PathBuf::from("a.mkv"), PathBuf::from("b.mkv")];
         let reads = [tracks(2, 1, false), tracks(3, 1, false)];
         assert_eq!(
-            sheet_notes(&kiln, &both, "webm", Some(&reads)),
+            sheet_notes(
+                &kiln,
+                &both,
+                "webm",
+                Some(&reads),
+                &kiln_core::Options::default()
+            ),
             [NO_SUBTITLES]
         );
-        assert!(sheet_notes(&kiln, &both, "webm", Some(&reads[..1])).is_empty());
+        assert!(sheet_notes(
+            &kiln,
+            &both,
+            "webm",
+            Some(&reads[..1]),
+            &kiln_core::Options::default()
+        )
+        .is_empty());
         let pdfs = vec![PathBuf::from("a.pdf"), PathBuf::from("b.PDF")];
         assert_eq!(
-            sheet_notes(&kiln, &pdfs, "epub", Some(&[])),
+            sheet_notes(
+                &kiln,
+                &pdfs,
+                "epub",
+                Some(&[]),
+                &kiln_core::Options::default()
+            ),
             [KEEPS_TEXT_ONLY]
         );
-        assert!(sheet_notes(&kiln, &[], "mp4", None).is_empty());
+        assert!(sheet_notes(&kiln, &[], "mp4", None, &kiln_core::Options::default()).is_empty());
         // A PDF with a Markdown file: the Markdown file keeps all it has.
         let mixed = vec![PathBuf::from("a.pdf"), PathBuf::from("b.md")];
-        assert!(sheet_notes(&kiln, &mixed, "odt", None).is_empty());
+        assert!(
+            sheet_notes(&kiln, &mixed, "epub", None, &kiln_core::Options::default()).is_empty()
+        );
     }
 
     #[test]
@@ -6513,10 +6828,10 @@ mod tests {
             engine: None,
             store_product: None,
         };
-        // UX-13: every failure has Show details, with Kiln's own words when
-        // the engine had none.
-        assert_eq!(failed.link(false), Some("Show details"));
-        assert!(failed.details(false).is_some());
+        // S-8: with nothing more than the sentence, no Show details,
+        // unless the row's line is cut short.
+        assert_eq!(failed.link(false), None);
+        assert!(failed.details(false).is_none());
         assert_eq!(failed.link(true), Some("Show details"));
         assert_eq!(
             failed.details(true),
@@ -6580,8 +6895,11 @@ mod tests {
         let lead = "The PDF has no text to take out. Its pages may be scanned images.";
         // The sentence again in lower case is not said twice.
         e.job = failed("the PDF has no text to take out. Its pages may be scanned images.\n");
+        // With nothing more to say, there are details only for a row whose
+        // line is cut short (S-8).
+        assert_eq!(e.details(false), None);
         assert_eq!(
-            e.details(false),
+            e.details(true),
             Some((DETAILS_TITLE.to_owned(), lead.to_owned(), String::new()))
         );
         // Only that line goes; the lines after it stay.
@@ -6614,19 +6932,19 @@ mod tests {
 ",
             Some("FFmpeg"),
         );
-        assert_eq!(e.details(false).unwrap().0, "What FFmpeg said");
+        assert_eq!(e.details(true).unwrap().0, "What FFmpeg said");
         e.job = failed("source file could not be loaded", Some("LibreOffice"));
-        assert_eq!(e.details(false).unwrap().0, "What LibreOffice said");
+        assert_eq!(e.details(true).unwrap().0, "What LibreOffice said");
         e.job = failed(
             "  
 ",
             Some("FFmpeg"),
         );
-        assert_eq!(e.details(false).unwrap().0, DETAILS_TITLE);
+        assert_eq!(e.details(true).unwrap().0, DETAILS_TITLE);
         e.job = failed("the PDF couldn't be read", Some("Kiln"));
-        assert_eq!(e.details(false).unwrap().0, DETAILS_TITLE);
+        assert_eq!(e.details(true).unwrap().0, DETAILS_TITLE);
         e.job = failed("something", None);
-        assert_eq!(e.details(false).unwrap().0, DETAILS_TITLE);
+        assert_eq!(e.details(true).unwrap().0, DETAILS_TITLE);
     }
 
     #[test]
@@ -7233,19 +7551,19 @@ mod tests {
     fn tab_runs_header_list_inspector_footer() {
         use crate::inspector::InspectorControl as C;
         use FocusButton::*;
-        let inspector = [C::Target(0), C::More];
+        let inspector = [C::Target(0), C::Target(1)];
         let go = |at, back| tab_stop(at, back, true, true, &inspector);
         // From the list: the inspector's controls, then the footer.
         assert_eq!(go(None, false), Some(Inspector(C::Target(0))));
         assert_eq!(
             go(Some(Inspector(C::Target(0))), false),
-            Some(Inspector(C::More))
+            Some(Inspector(C::Target(1)))
         );
-        assert_eq!(go(Some(Inspector(C::More)), false), Some(AddFiles));
+        assert_eq!(go(Some(Inspector(C::Target(1))), false), Some(AddFiles));
         // Shift+Tab goes back through them to the list.
-        assert_eq!(go(Some(AddFiles), true), Some(Inspector(C::More)));
+        assert_eq!(go(Some(AddFiles), true), Some(Inspector(C::Target(1))));
         assert_eq!(
-            go(Some(Inspector(C::More)), true),
+            go(Some(Inspector(C::Target(1))), true),
             Some(Inspector(C::Target(0)))
         );
         assert_eq!(go(Some(Inspector(C::Target(0))), true), None);
@@ -7262,7 +7580,7 @@ mod tests {
                 Some(Settings),
                 None,
                 Some(Inspector(C::Target(0))),
-                Some(Inspector(C::More)),
+                Some(Inspector(C::Target(1))),
                 Some(AddFiles),
                 Some(Clear),
                 Some(Help),
@@ -7289,6 +7607,11 @@ mod tests {
         assert_eq!(human_size(14_200), "14 KB");
         assert_eq!(human_size(3_140_000), "3.1 MB");
         assert_eq!(human_size(2_000_000_000_000_000), "2000 TB");
+        // On the edge of a unit, as the size rounds.
+        assert_eq!(human_size(999_960), "1.0 MB");
+        assert_eq!(human_size(999_400), "999 KB");
+        assert_eq!(human_size(9_960), "10 KB");
+        assert_eq!(human_size(9_940), "9.9 KB");
     }
     #[test]
     fn notes_move_their_revision_with_every_change_and_only_then() {
@@ -7547,11 +7870,12 @@ mod tests {
         assert_eq!(e.failure_title(), "Couldn't read this video");
         assert!(!e.retryable());
         assert_eq!(e.mark(), RowMark::Failed);
-        // Show details is always there, even with nothing more from the
-        // engine than the sentence.
-        assert_eq!(e.link(false), Some("Show details"));
+        // No Show details when the engine said nothing more than the
+        // sentence (S-8), unless the row's line is cut short.
+        assert_eq!(e.link(false), None);
+        assert_eq!(e.link(true), Some("Show details"));
         assert_eq!(
-            e.details(false),
+            e.details(true),
             Some((
                 "What happened".to_owned(),
                 "Kiln couldn't read clip.mp4. It looks damaged. Try playing it in another app."
@@ -7587,7 +7911,8 @@ mod tests {
         );
         assert_eq!(e.failure_title(), "Couldn't convert this file");
         assert!(e.retryable());
-        assert_eq!(e.link(false), Some("Show details"));
+        // The sentence is all there is to show (S-8).
+        assert_eq!(e.link(false), None);
     }
 
     #[test]
@@ -7685,18 +8010,10 @@ mod tests {
 
     #[test]
     fn the_footers_convert_says_how_many_files() {
-        assert_eq!(convert_label(0, None), "Convert");
-        assert_eq!(convert_label(1, None), "Convert");
-        assert_eq!(convert_label(5, None), "Convert 5 files");
-        assert_eq!(convert_label(120, None), "Convert 120 files");
-    }
-
-    #[test]
-    fn with_the_pane_the_footers_convert_says_what_it_converts_to() {
-        // "Convert to JPG", for several "Convert 5 files to JPG".
-        assert_eq!(convert_label(1, Some("jpg")), "Convert to JPG");
-        assert_eq!(convert_label(1, Some(".webp")), "Convert to WEBP");
-        assert_eq!(convert_label(0, Some("png")), "Convert to PNG");
-        assert_eq!(convert_label(5, Some("jpg")), "Convert 5 files to JPG");
+        // Opening the list, it ends in an ellipsis.
+        assert_eq!(convert_label(0), "Convert…");
+        assert_eq!(convert_label(1), "Convert…");
+        assert_eq!(convert_label(5), "Convert 5 files…");
+        assert_eq!(convert_label(120), "Convert 120 files…");
     }
 }

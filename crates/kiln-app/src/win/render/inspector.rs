@@ -92,11 +92,17 @@ impl Draw<'_> {
         let toned = |tone: &Tone| super::list::line_ink(tone, f);
         match iv.model {
             Inspector::Nothing => {
+                // A solid Page glyph in the secondary colour: the K stays
+                // the brand's mark (P-9).
                 if l.hero.h > 0.0 {
-                    let (h, k) = (&l.hero, NOTHING_MARK / space::ICON_GRID);
-                    let x = h.x + (h.w - NOTHING_MARK) / 2.0;
-                    let y = h.y + (h.h - NOTHING_MARK) / 2.0;
-                    self.mark_lined(x, y, k, MARK_LINE, quiet, 1.0);
+                    let h = &l.hero;
+                    let at = Rect::new(
+                        h.x + (h.w - NOTHING_MARK) / 2.0,
+                        h.y + (h.h - NOTHING_MARK) / 2.0,
+                        NOTHING_MARK,
+                        NOTHING_MARK,
+                    );
+                    self.glyph(glyph::PAGE, &at, NOTHING_MARK, quiet);
                 }
                 let title = Style::new(Ramp::Subtitle).wrapping().centered();
                 self.styled(insp::NOTHING_TITLE, title, &l.title, f.text)?;
@@ -294,13 +300,100 @@ impl Draw<'_> {
     }
 
     /// The side pane's controls where its layout placed them: Make
-    /// smaller, each format or kind as a row, More as a link, and the rest
-    /// as buttons (an InfoBar's are drawn with it). Each eases its hover
-    /// and press; what it said before takes neither.
+    /// smaller, each format, tool or kind as a row of the list, which is
+    /// drawn inside its region as it is scrolled, with its headings and a
+    /// rule where it is cut; the rest as buttons (an InfoBar's are drawn
+    /// with it). Each eases its hover and press; what it said before takes
+    /// neither.
     pub(super) fn inspector_controls(&self, iv: &InspectorPage, v: &View) -> Result<()> {
         use InspectorControl as C;
         let f = v.title.palette;
+        let in_list = |c: InspectorControl| {
+            iv.layout.list.is_some()
+                && matches!(
+                    c,
+                    C::Target(_) | C::TargetOptions(_) | C::Tool(_) | C::Smaller | C::Kind(_)
+                )
+        };
+        let outside: Vec<(InspectorControl, Rect)> = iv
+            .controls
+            .iter()
+            .copied()
+            .filter(|&(c, _)| !in_list(c))
+            .collect();
+        self.inspector_control_set(iv, v, &outside)?;
+        let Some(view) = iv.layout.list else {
+            return Ok(());
+        };
+        let inside: Vec<(InspectorControl, Rect)> = iv
+            .controls
+            .iter()
+            .copied()
+            .filter(|&(c, b)| in_list(c) && b.bottom() > view.y && b.y < view.bottom())
+            .collect();
+        self.clipped(&view, 0.0, || {
+            for (b, words) in &iv.layout.headings {
+                if b.bottom() > view.y && b.y < view.bottom() {
+                    self.styled(words, Style::new(Ramp::BodyStrong), b, f.text_secondary)?;
+                }
+            }
+            self.greyed_rows(iv, &view, f)?;
+            self.inspector_control_set(iv, v, &inside)
+        })?;
+        // A rule where the list is cut, as a dialog's body has.
+        let l = &iv.layout;
+        if l.list_scroll > 0.5 {
+            let t = f.divider;
+            self.hline(view.x, view.right(), view.y, t.rgb, t.alpha);
+        }
+        if l.list_scroll + view.h < l.list_height - 0.5 {
+            let t = f.divider;
+            self.hline(view.x, view.right(), view.bottom(), t.rgb, t.alpha);
+        }
+        Ok(())
+    }
+
+    /// The formats that wait on a helper app that isn't installed: rows
+    /// in the disabled text, saying what they need, that take no press.
+    fn greyed_rows(&self, iv: &InspectorPage, view: &Rect, f: &FluentPalette) -> Result<()> {
+        for (k, t) in iv.model.targets().iter().enumerate() {
+            if t.usable() {
+                continue;
+            }
+            let Some(b) = iv.layout.targets.get(k).copied() else {
+                continue;
+            };
+            if b.bottom() <= view.y || b.y >= view.bottom() {
+                continue;
+            }
+            let code = t.ext.to_ascii_uppercase();
+            let note = t.note();
+            let row = OfferRow {
+                glyph: None,
+                name: &code,
+                code: true,
+                why: note.as_deref(),
+                estimate: None,
+                suggested: false,
+                inset: 0.0,
+                disabled: true,
+            };
+            self.offer_row(&b, &row, Lit::default(), f)?;
+        }
+        Ok(())
+    }
+
+    /// The side pane's controls in `set`, each where it is.
+    fn inspector_control_set(
+        &self,
+        iv: &InspectorPage,
+        v: &View,
+        set: &[(InspectorControl, Rect)],
+    ) -> Result<()> {
+        use InspectorControl as C;
+        let f = v.title.palette;
         let targets = iv.model.targets();
+        let tools = iv.model.tools();
         let offered = match iv.model {
             Inspector::Several { offered, .. } => &offered[..],
             _ => &[],
@@ -311,7 +404,7 @@ impl Draw<'_> {
                 .as_ref()
                 .is_some_and(|b| b.actions.contains(r))
         };
-        for &(c, b) in iv.controls {
+        for &(c, b) in set {
             let (hot, pressed) = self.lit_for(iv, c, v);
             let lit = lit_of(hot, pressed);
             match c {
@@ -321,30 +414,53 @@ impl Draw<'_> {
                     };
                     let code = t.ext.to_ascii_uppercase();
                     let estimate = t.estimate_label();
+                    let note = t.note();
                     let row = OfferRow {
                         glyph: None,
                         name: &code,
                         code: true,
-                        why: t.why,
+                        why: note.as_deref(),
                         estimate: estimate.as_deref(),
                         suggested: t.suggested,
+                        // Room at the right for its Options button.
+                        inset: if iv.layout.target_options.get(k).is_some_and(Option::is_some) {
+                            layout::ROW_OPTIONS + 4.0
+                        } else {
+                            0.0
+                        },
+                        disabled: false,
                     };
                     self.offer_row(&b, &row, lit, f)?;
                 }
-                C::Kind(k) => {
-                    let Some((code, n)) = offered.get(k) else {
+                // A small subtle button with the Settings glyph, over the
+                // right of its format's row.
+                C::TargetOptions(_) => {
+                    self.icon_button(&b, glyph::SETTINGS, 14.0, lit, f);
+                }
+                C::Tool(k) => {
+                    let Some(t) = tools.get(k) else {
                         continue;
                     };
-                    let files = insp::files_count(*n);
                     let row = OfferRow {
-                        glyph: None,
-                        name: code,
+                        glyph: Some(crate::wheel::glyph_for_tool(t.tool)),
+                        name: t.label(),
                         code: false,
-                        why: Some(&files),
+                        why: Some(crate::wheel::tool_note(t.tool, t.kind)),
                         estimate: None,
                         suggested: false,
+                        inset: 0.0,
+                        disabled: false,
                     };
                     self.offer_row(&b, &row, lit, f)?;
+                }
+                // A kind selects its files, so it is a subtle button with
+                // its words, not a format's row with a code (S-1).
+                C::Kind(k) => {
+                    let Some((narrow, n)) = offered.get(k) else {
+                        continue;
+                    };
+                    let label = narrow.label(*n);
+                    self.fl_button(ButtonKind::Subtle, &b, &label, None, lit, f)?;
                 }
                 C::Smaller => {
                     let row = OfferRow {
@@ -354,18 +470,10 @@ impl Draw<'_> {
                         why: Some(insp::SMALLER_WHY),
                         estimate: None,
                         suggested: false,
+                        inset: 0.0,
+                        disabled: false,
                     };
                     self.offer_row(&b, &row, lit, f)?;
-                }
-                // A hyperlink whose words line up with the formats above
-                // it, underlined under the pointer.
-                C::More => {
-                    let ink = f.accent_text;
-                    let w = self.styled(insp::MORE_FORMATS, Style::new(Ramp::Body), &b, ink)?;
-                    if lit.hover > 0.5 {
-                        let y = b.y + b.h / 2.0 + 8.0;
-                        self.hline(b.x, b.x + w, y, ink, 1.0);
-                    }
                 }
                 // The folder's name, in the fact's own place and size.
                 C::Folder => {
@@ -414,7 +522,16 @@ impl Draw<'_> {
         // The control fill at rest, so a row has a shape of its own in dark
         // as well as an outline; the pointer lights it over that.
         self.fill(b, radius::CONTROL, f.control.rgb, f.control.alpha);
-        let shown = lit.hover.max(lit.pressed).clamp(0.0, 1.0);
+        let shown = if row.disabled {
+            0.0
+        } else {
+            lit.hover.max(lit.pressed).clamp(0.0, 1.0)
+        };
+        let (ink, ink_secondary) = if row.disabled {
+            (f.text_disabled, f.text_disabled)
+        } else {
+            (f.text, f.text_secondary)
+        };
         if shown > 0.0 {
             self.fill(b, radius::CONTROL, fill.rgb, fill.alpha * shown);
         }
@@ -431,17 +548,17 @@ impl Draw<'_> {
                 SMALLER_GLYPH,
                 SMALLER_GLYPH,
             );
-            self.glyph(g, &at, SMALLER_GLYPH, f.text);
+            self.glyph(g, &at, SMALLER_GLYPH, ink);
             x = at.right() + TARGET_GAP;
         }
-        let mut right = b.right() - TARGET_PAD;
+        let mut right = b.right() - TARGET_PAD - row.inset;
         if let Some(estimate) = row.estimate {
             let at = Rect::new(x, b.y, (right - x).max(0.0), b.h);
             let w = self.styled(
                 estimate,
                 Style::new(Ramp::Caption).trailing(),
                 &at,
-                f.text_secondary,
+                ink_secondary,
             )?;
             right -= w + TARGET_GAP;
         }
@@ -449,21 +566,21 @@ impl Draw<'_> {
         // own, so what it is for starts in one place down the list.
         let (style, words) = if row.code {
             let column = layout::offer_code_column(b);
-            self.styled(row.name, Style::new(Ramp::Body).code(), &column, f.text)?;
+            self.styled(row.name, Style::new(Ramp::Body).code(), &column, ink)?;
             (
                 Style::new(Ramp::Caption).wrapping(),
                 layout::offer_words_x(b),
             )
         } else {
             let at = Rect::new(x, b.y, (right - x).max(0.0), b.h);
-            let w = self.styled(row.name, Style::new(Ramp::BodyStrong), &at, f.text)?;
+            let w = self.styled(row.name, Style::new(Ramp::BodyStrong), &at, ink)?;
             (Style::new(Ramp::Caption), x + w + TARGET_GAP)
         };
         if let Some(why) = row.why {
             let room = Rect::new(words, b.y, (right - words).max(0.0), b.h);
             let h = self.text.styled_height(why, style, self.zoom, room.w);
             let at = layout::centred_block(&room, h);
-            self.styled(why, style, &at, f.text_secondary)?;
+            self.styled(why, style, &at, ink_secondary)?;
         }
         Ok(())
     }
@@ -479,4 +596,8 @@ pub(super) struct OfferRow<'a> {
     pub(super) why: Option<&'a str>,
     pub(super) estimate: Option<&'a str>,
     pub(super) suggested: bool,
+    /// Room kept at the right for a button over the row.
+    pub(super) inset: f32,
+    /// It can't be chosen: drawn in the disabled text, never lit.
+    pub(super) disabled: bool,
 }

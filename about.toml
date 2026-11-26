@@ -13,8 +13,26 @@ accepted = [
     "Zlib",
     "Unlicense",
     "Unicode-3.0",
+    "ISC",
+    "Apache-2.0 WITH LLVM-exception",
 ]
 targets = ["x86_64-pc-windows-msvc"]
+# kiln-doc adds zip (MIT, with its deflate backends flate2 and miniz_oxide) and
+# encoding_rs ((Apache-2.0 OR MIT) AND BSD-3-Clause), pulldown-cmark (MIT) and scraper with
+# ego-tree (ISC): every licence is on the list above. The spreadsheet readers and writers add
+# quick-xml (MIT), csv with csv-core (Unlicense OR MIT), rust_xlsxwriter (MIT OR Apache-2.0) and
+# calamine (MIT), which bring zip 9 (MIT) beside zip 5 and a few small helpers (atoi_simd,
+# fast-float2, codepage, debug_unsafe, typed-path, zeroize, constant_time_eq, ryu), all under
+# MIT, Apache-2.0, Unlicense or CC0-1.0 terms with a choice that is on the list above.
+# kiln-doc's PDF writer adds Typst 0.15.1 (typst, typst-eval, typst-layout, typst-library, typst-pdf
+# and their siblings, all Apache-2.0) with its supporting crates. They are MIT,
+# Apache-2.0, "MIT OR Apache-2.0", BSD-3-Clause (tiny-skia), Zlib (foldhash) or Unicode-3.0 (the
+# ICU4X crates tinystr, yoke, zerovec and their kin), with "Apache-2.0 WITH LLVM-exception" for
+# ar_archive_writer, which the list above now takes. The vendored typst-library leaves out
+# bibliographies, plugins, code highlighting and the YAML, TOML, CBOR and CSV loaders (see
+# vendor/typst-library/PATCHES.md), so hayagriva, wasmi, syntect and their crates are gone.
+# typst-assets is built without its `fonts` feature, so no font is compiled in. memmap2
+# (MIT OR Apache-2.0) maps the installed font files that Windows has.
 ignore-dev-dependencies = true
 ignore-build-dependencies = false
 private = { ignore = true }

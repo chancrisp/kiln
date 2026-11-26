@@ -91,7 +91,7 @@ pub(in crate::win) fn layout_of(
     let radios_h = n * kit::RADIO_ROW + (n - 1.0) * kit::RADIO_ROW_GAP;
     let card_h = d
         .estimate_lines(Saving::NextToOriginal)
-        .map(|_| 2.0 * CARD_PAD.1 + kit::LINE + m.detail_h);
+        .map(|_| kit::result_card_height(m.detail_h));
     let more_open = d.smaller().is_some_and(|s| s.more.open);
     let height_of = |k: usize| line_height(m.note_hs.get(k).copied().unwrap_or(0.0));
     let lines_h: f32 = (0..lines.len()).map(height_of).sum::<f32>() + 8.0;
@@ -143,12 +143,9 @@ pub(in crate::win) fn layout_of(
     });
     let card = card_h.map(|h| {
         y += GAP;
-        let r = Rect::new(c.x, y, c.w, h);
+        let r = kit::result_card(c.x, y, c.w, m.detail_h);
         y += h;
-        let inner = r.w - 2.0 * CARD_PAD.0;
-        let bold = Rect::new(r.x + CARD_PAD.0, r.y + CARD_PAD.1, inner, kit::LINE);
-        let detail = Rect::new(bold.x, bold.bottom(), inner, m.detail_h);
-        (r, bold, detail)
+        (r.card, r.size, r.detail)
     });
     let mut parts = vec![];
     let expander = (!lines.is_empty()).then(|| {
@@ -1006,15 +1003,15 @@ mod tests {
 
     #[test]
     fn with_every_preset_disabled_focus_starts_on_customs_box() {
-        // A 5 MB video: 10, 25 and 50 MB would all do nothing.
-        let t = video(5_000_000);
+        // A 20 KB video: too small for any preset, even a small file's.
+        let t = video(20_000);
         assert!(!t.model().can_run());
         assert_eq!(t.focus(), Stop::Custom);
     }
 
     #[test]
     fn a_paste_into_custom_takes_a_size_and_refuses_anything_else() {
-        let mut t = video(5_000_000);
+        let mut t = video(20_000);
         with(SIZE, |cx| t.paste(cx, "2.5"));
         assert_eq!(t.model().custom().text(), "2.5");
         with(SIZE, |cx| t.paste(cx, "abc"));
@@ -1206,7 +1203,8 @@ mod tests {
         let mut t = photo();
         let l = with(SIZE, |cx| t.layout(cx)).0;
         assert_eq!(l.radios.len(), 5);
-        assert!(l.card.is_none() && l.expander.is_none());
+        // Its result card, and no More options.
+        assert!(l.card.is_some() && l.expander.is_none());
         click(&mut t, l.radios[3].row);
         let out = key(&mut t, VK_RETURN);
         let s = out.tool_start.unwrap();

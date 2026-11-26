@@ -42,7 +42,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{GetProcessTimes, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// One test Kiln at a time.
@@ -481,7 +483,17 @@ fn find(hwnd: HWND, automation_id: &str) -> Option<IUIAutomationElement> {
     }
 }
 
-/// The monitors' work areas, in this process's coordinates.
+/// Has this thread see and place windows in physical pixels on every
+/// monitor. Without it, Windows scales what a test passes by the main
+/// display's scale, so a size meant for one display lands wrong on another.
+fn in_physical_pixels() {
+    // SAFETY: changes only this thread's DPI awareness.
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// The monitors' work areas, in this thread's coordinates.
 fn monitors() -> Vec<RECT> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
         let mut info = MONITORINFO {
@@ -527,6 +539,8 @@ struct Probe {
 /// thread of its own, beside what it is compared with, it sees the same
 /// load.
 fn probe_compositor(area: RECT, run: Duration) -> Probe {
+    // In the same physical pixels as the monitor areas it is given.
+    in_physical_pixels();
     use windows::core::Interface;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::*;
@@ -640,14 +654,17 @@ fn probe_compositor(area: RECT, run: Duration) -> Probe {
 
 /// A bloom's frame intervals on the monitor that holds `area`, in
 /// milliseconds, by a Kiln of its own (the window moved there without
-/// activating it, the side pane's "More formats and tools" invoked on the
-/// selected row through UI Automation), with what a probe window took from the compositor there
+/// activating it, the footer's Convert… invoked on the selected row
+/// through UI Automation), with what a probe window took from the compositor there
 /// meanwhile (`probe_compositor`), and that display's refresh interval.
 fn bloom_on(area: RECT, photo: &Path) -> (Vec<f64>, Probe, f64) {
     let mut k = TestKiln::start(
         Some("welcome_shown = true\ndrag_wheel = false\n"),
         &[photo.to_path_buf()],
     );
+    // Moved first and sized once it has taken that display's scale: sized
+    // in the same call, the scale change on arrival keeps its old width,
+    // wide enough for the side pane on a 200% display.
     unsafe {
         SetWindowPos(
             k.hwnd,
@@ -660,23 +677,23 @@ fn bloom_on(area: RECT, photo: &Path) -> (Vec<f64>, Probe, f64) {
         )
         .unwrap();
     }
-    // A file given at start opens its wheel by itself (R19), over the
-    // footer: Escape closes it, posted to the window (no real input), so
-    // the bloom measured is the one the pane's More opens (the footer's
-    // Convert now converts at once, or, with the pane folded, opens the
-    // same list).
-    assert!(
-        wait_until(SETTLE, || find(k.hwnd, "Wheel").is_some()),
-        "the start-up wheel opens"
-    );
+    std::thread::sleep(Duration::from_millis(500));
     unsafe {
-        let _ = PostMessageW(Some(k.hwnd), WM_KEYDOWN, WPARAM(0x1B), LPARAM(0x0001_0001));
-        let _ = PostMessageW(Some(k.hwnd), WM_KEYUP, WPARAM(0x1B), LPARAM(0xC001_0001));
+        let dpi = GetDpiForWindow(k.hwnd) as i32;
+        SetWindowPos(
+            k.hwnd,
+            None,
+            0,
+            0,
+            700 * dpi / 96,
+            600 * dpi / 96,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
     }
-    assert!(
-        wait_until(SETTLE, || find(k.hwnd, "Wheel").is_none()),
-        "Escape closes the start-up wheel"
-    );
+    // A file given at start is listed and selected, with nothing over
+    // it. The window is narrow enough that the side pane folds, so the
+    // footer has Convert…: the bloom measured is the list it opens.
     // Select the row, then wait for everything it started to settle.
     let row = {
         let mut row = None;
@@ -696,10 +713,10 @@ fn bloom_on(area: RECT, photo: &Path) -> (Vec<f64>, Probe, f64) {
     let more = {
         let mut e = None;
         wait_until(START, || {
-            e = find(k.hwnd, "InspectorControl(More)");
+            e = find(k.hwnd, "ConvertButton");
             e.is_some()
         });
-        e.expect("the side pane has More formats and tools")
+        e.expect("the footer has Convert…")
     };
     // The probe runs from a little before the bloom to well after it.
     let probe = std::thread::spawn(move || probe_compositor(area, Duration::from_millis(1500)));
@@ -708,7 +725,7 @@ fn bloom_on(area: RECT, photo: &Path) -> (Vec<f64>, Probe, f64) {
     unsafe {
         let p: IUIAutomationInvokePattern = more
             .GetCurrentPatternAs(UIA_InvokePatternId)
-            .expect("More formats and tools can be invoked");
+            .expect("Convert… can be invoked");
         p.Invoke().unwrap();
     }
     let probe = probe.join().expect("the probe ran");
@@ -743,6 +760,7 @@ const BLOOM_TRIES: usize = 3;
 #[test]
 fn a_bloom_is_drawn_at_the_displays_pace() {
     skip_on_ci!();
+    in_physical_pixels();
     let dir = tempfile::tempdir().unwrap();
     let photo = dir.path().join("photo.png");
     std::fs::copy(fixture("photo.png"), &photo).unwrap();
@@ -837,9 +855,10 @@ fn list_item(hwnd: HWND) -> Option<IUIAutomationElement> {
     }
 }
 
-/// Convert the listed file to the first format its wheel offers, through
-/// UI Automation as Narrator would, and leave its row selected, so the
-/// inspector shows it converting, with its time left.
+/// Convert the listed file to the format the side pane suggests, by its
+/// row, through UI Automation as Narrator would, and leave its row selected, so the
+/// inspector shows it converting, with its time left. Every caller converts
+/// a video, whose suggestion is MP4.
 fn start_converting(hwnd: HWND) {
     let row = {
         let mut row = None;
@@ -855,47 +874,21 @@ fn start_converting(hwnd: HWND) {
             .expect("a row can be selected");
         p.Select().unwrap();
     }
-    // Each is pressed again until what it opens is there: the first press
-    // can come before the file's formats are known.
-    let press_until = |id: &str, done: &dyn Fn() -> bool| {
-        let ok = wait_until(SETTLE, || {
-            if done() {
-                return true;
-            }
-            if let Some(e) = find(hwnd, id) {
-                unsafe {
-                    if let Ok(p) =
-                        e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    {
-                        let _ = p.Invoke();
-                    }
-                }
-            }
-            // Longer than the wheel's opening and its pulse.
-            std::thread::sleep(Duration::from_millis(600));
-            false
-        });
-        assert!(ok, "pressing {id} didn't lead on");
-    };
-    // A file given at start opens its wheel by itself: picking its
-    // first format converts at once. Every caller converts a video,
-    // whose ring starts with MP4 (a photo's starts with Make smaller). The
-    // next item is MP3, which fails on the test video: it has no sound.
-    // Where that wheel never opens, the footer's Convert converts to the
-    // format the pane suggests, which is the first one too.
-    if wait_until(SETTLE, || find(hwnd, "WheelItem(Inner(0))").is_some()) {
-        press_until("WheelItem(Inner(0))", &|| {
-            find(hwnd, "WheelItem(Inner(0))").is_none()
-        });
-    } else {
-        let convert = find(hwnd, "ConvertButton").expect("the footer has Convert");
-        unsafe {
-            convert
-                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                .expect("Convert can be invoked")
-                .Invoke()
-                .unwrap();
-        }
+    // The side pane's first format row, the suggestion, converts at once;
+    // it is there once the file's formats are known.
+    let mut target = None;
+    let ready = wait_until(SETTLE, || {
+        target = find(hwnd, "InspectorControl(Target(0))");
+        target.is_some()
+    });
+    assert!(ready, "the side pane never listed a format");
+    unsafe {
+        target
+            .unwrap()
+            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .expect("a format row can be invoked")
+            .Invoke()
+            .unwrap();
     }
 }
 
