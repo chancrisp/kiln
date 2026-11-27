@@ -458,7 +458,17 @@ fn graphics_card_with_no_encoder_says_so() {
             Ok(_) => panic!("{name}: a graphics card encoder with every one hidden"),
         }
         // Automatic carries on with the processor.
-        let e = VideoEncoder::new(&p, EncoderChoice::Automatic, None).unwrap();
+        // A CI runner has no HEVC Video Extensions, so its processor can't
+        // write HEVC and says what is missing; anywhere else it carries on.
+        let e = match VideoEncoder::new(&p, EncoderChoice::Automatic, None) {
+            Err(MediaError::NeedsExtensionToWrite { codec, .. })
+                if codec == "HEVC" && std::env::var_os("CI").is_some() =>
+            {
+                eprintln!("skipped: {name} with the processor, this CI runner has no HEVC encoder");
+                continue;
+            }
+            other => other.unwrap(),
+        };
         assert!(!e.hardware());
     }
 }

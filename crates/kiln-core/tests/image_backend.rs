@@ -869,6 +869,15 @@ fn through_windows(test: &str, input: &Path, to: &str) -> Option<PathBuf> {
             eprintln!("{test}: skipped, Windows has no decoder here ({message})");
             None
         }
+        // WINCODEC_ERR_COMPONENTINITIALIZEFAILURE: a decoder is registered
+        // but can't start, as on a CI runner's server image. Skipped only
+        // there; anywhere else it is a failure.
+        Err(Error::Decode { reason, .. })
+            if std::env::var_os("CI").is_some() && reason.contains("0x88982F8B") =>
+        {
+            eprintln!("{test}: skipped, Windows' decoder can't start here ({reason})");
+            None
+        }
         Err(e) => panic!("{test}: {e:?}"),
     }
 }

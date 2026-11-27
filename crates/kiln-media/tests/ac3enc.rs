@@ -483,7 +483,7 @@ mod decoded {
 
     #[test]
     fn ffmpeg_and_windows_decode_it() {
-        if common::no_mf() {
+        if common::no_mf() || common::ci_lacks_ac3("ffmpeg_and_windows_decode_it") {
             return;
         }
         let (_d, dir) = tmp();
@@ -523,7 +523,7 @@ mod decoded {
 
     #[test]
     fn each_channel_lands_in_place() {
-        if common::no_mf() {
+        if common::no_mf() || common::ci_lacks_ac3("each_channel_lands_in_place") {
             return;
         }
         let (_d, dir) = tmp();
@@ -556,7 +556,7 @@ mod decoded {
 
     #[test]
     fn quality_is_sane() {
-        if common::no_mf() {
+        if common::no_mf() || common::ci_lacks_ac3("quality_is_sane") {
             return;
         }
         // 3/2 + LFE at 448 kbps. A floor, not a target.

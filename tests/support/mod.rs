@@ -11,6 +11,27 @@ use tempfile::TempDir;
 
 pub mod clips;
 
+/// True when this is a CI runner (`CI`) whose Windows has no Dolby Digital
+/// (AC-3) encoder, as its probe found (`KILN_CI_NO_AC3_ENC=1`), and
+/// `ac3_enc_works` -- what Media Foundation says here -- agrees. Such a
+/// runner can neither write nor read AC3, and Kiln then leaves its
+/// Media Foundation sound routes out. Says so in the log. Anywhere else it
+/// is false, so a PC without the encoder fails these tests loudly.
+pub fn ci_lacks_ac3(test: &str, ac3_enc_works: bool) -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+    let lacks = std::env::var_os("CI").is_some() && set("KILN_CI_NO_AC3_ENC") && !ac3_enc_works;
+    if lacks {
+        eprintln!("{test}: skipped, this CI runner's Windows has no AC-3 encoder");
+    }
+    lacks
+}
+
+/// True on a CI runner (`CI`), where a time limit can run out on a busy
+/// machine; a reading that took its limit may then be left out.
+pub fn on_ci() -> bool {
+    std::env::var_os("CI").is_some()
+}
+
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")

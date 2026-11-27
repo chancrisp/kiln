@@ -619,6 +619,10 @@ fn kept_sound_that_cant_be_copied_follows_the_preset() {
     let src = video("h264.mp4");
     let src = src.to_str().unwrap();
     for (codec, ext) in [("pcm_s16le", "mkv"), ("flac", "mkv"), ("ac3", "mp4")] {
+        // A CI runner without Windows' AC-3 encoder can't read AC-3 sound.
+        if codec == "ac3" && common::ci_lacks_ac3("kept_sound_that_cant_be_copied") {
+            continue;
+        }
         let input = dir.path().join(format!("{codec}.{ext}"));
         ffmpeg(
             &[

@@ -882,11 +882,13 @@ fn read_refuses_an_html_file_with_too_many_elements() {
         read(html.as_bytes(), "html", None, &no_cancel),
         Err(Error::TooLarge(_))
     ));
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
-    );
+    // A shared CI runner is slower than a PC, so it gets longer.
+    let limit = if std::env::var_os("CI").is_some() {
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(5)
+    };
+    assert!(start.elapsed() < limit, "{:?}", start.elapsed());
     let html = "<b></b>".repeat(1000);
     assert!(read(html.as_bytes(), "html", None, &no_cancel).is_ok());
 }

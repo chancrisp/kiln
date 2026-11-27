@@ -52,7 +52,11 @@ fn sources() -> Vec<&'static str> {
     // Only Media Foundation reads these two. CI without it says so in its log
     // and goes on with the rest.
     if cfg!(windows) && !common::no_mf() {
-        list.extend(["tone.wma", "tone.ac3"]);
+        list.push("tone.wma");
+        // A CI runner without Windows' AC-3 encoder can't read this either.
+        if !common::ci_lacks_ac3("every_source_converts_to_every_target") {
+            list.push("tone.ac3");
+        }
     }
     list
 }
@@ -534,8 +538,12 @@ fn what_symphonia_cannot_decode_goes_to_the_next_reader() {
             Ok(info) => assert_eq!(info.codec, Codec::Ac3, "{name}"),
             Err(e) => {
                 let mf = kiln_media::mf_codecs().ac3_dec;
+                // A CI runner without Windows' AC-3 encoder says
+                // Media Foundation is needed although its probe lists the
+                // decoder.
+                let missing = !mf || common::ci_lacks_ac3(name);
                 assert!(
-                    !mf && matches!(e, MediaError::NeedsMediaFoundation),
+                    missing && matches!(e, MediaError::NeedsMediaFoundation),
                     "{name}: {e:?}"
                 );
             }
@@ -553,7 +561,10 @@ fn what_symphonia_cannot_decode_goes_to_the_next_reader() {
 #[cfg(windows)]
 #[test]
 fn media_foundation_reads_many_at_once() {
-    if !kiln_media::mf_codecs().wma_dec || !kiln_media::mf_codecs().ac3_dec {
+    if !kiln_media::mf_codecs().wma_dec
+        || !kiln_media::mf_codecs().ac3_dec
+        || common::ci_lacks_ac3("media_foundation_reads_many_at_once")
+    {
         return;
     }
     let want: Vec<(&str, u64)> = ["tone.wma", "tone.ac3", "tone51.ac3"]

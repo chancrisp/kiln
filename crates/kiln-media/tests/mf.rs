@@ -492,7 +492,7 @@ fn wma_zero_length_finishes() {
 
 #[test]
 fn m4a_aac_and_ac3_zero_length_fail_the_same_way() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("m4a_aac_and_ac3_zero_length_fail_the_same_way") {
         return;
     }
     let (_d, dir) = tmp();
@@ -549,7 +549,7 @@ fn ac3_bitrates_are_what_windows_takes() {
 
 #[test]
 fn ac3_stereo_round_trip() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_stereo_round_trip") {
         return;
     }
     let (_d, dir) = tmp();
@@ -573,7 +573,7 @@ fn ac3_stereo_round_trip() {
 
 #[test]
 fn ac3_mono_writes() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_mono_writes") {
         return;
     }
     let (_d, dir) = tmp();
@@ -588,7 +588,7 @@ fn ac3_mono_writes() {
 
 #[test]
 fn ac3_51_round_trip() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_51_round_trip") {
         return;
     }
     let (_d, dir) = tmp();
@@ -610,7 +610,7 @@ fn ac3_51_round_trip() {
 
 #[test]
 fn ac3_surround_encodes_3_to_6_channels() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_surround_encodes_3_to_6_channels") {
         return;
     }
     // Kiln's own encoder: each default layout decodes with its channels.
@@ -650,7 +650,7 @@ fn ac3_surround_encodes_3_to_6_channels() {
 
 #[test]
 fn ac3_input_limits_are_encoder_errors() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_input_limits_are_encoder_errors") {
         return;
     }
     let (_d, dir) = tmp();
@@ -689,7 +689,7 @@ fn assert_each_tone_in_its_channel(got: &[f32], rate: u32, tones: &[f64]) {
 
 #[test]
 fn ac3_51_fixture_reads_in_wave_order() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_51_fixture_reads_in_wave_order") {
         return;
     }
     // tone51.ac3 holds FL 440, FR 660, FC 880, LFE 55, BL 1100, BR 1320 Hz.
@@ -709,7 +709,7 @@ fn ac3_51_fixture_reads_in_wave_order() {
 
 #[test]
 fn ac3_fixture_reads() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("ac3_fixture_reads") {
         return;
     }
     let mut m = source::open(File::open(data("tone.ac3")).unwrap()).unwrap();
@@ -743,7 +743,7 @@ fn heaac_reads_through_media_foundation() {
 
 #[test]
 fn media_foundation_reports_byte_progress() {
-    if common::no_mf() {
+    if common::no_mf() || common::ci_lacks_ac3("media_foundation_reports_byte_progress") {
         return;
     }
     // Progress by bytes reaches the whole file by the end.

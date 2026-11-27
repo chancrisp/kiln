@@ -43,7 +43,15 @@ fn a_videos_sound_needs_no_engine() {
             o.targets
         );
     }
-    // Its picture is Kiln's own too, among MP4, MOV, M4V and MKV.
+    // Its picture is Kiln's own too, among MP4, MOV, M4V and MKV. Those
+    // need Windows' sound codecs, which a CI runner without its AC-3 encoder
+    // doesn't offer.
+    if support::ci_lacks_ac3(
+        "a_videos_sound_needs_no_engine",
+        kiln_media::mf_codecs().ac3_enc,
+    ) {
+        return;
+    }
     for ext in ["mp4", "m4v", "mkv"] {
         assert!(
             o.targets.contains(&ext.to_owned()),
