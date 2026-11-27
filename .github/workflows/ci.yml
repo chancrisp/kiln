@@ -100,8 +100,9 @@ jobs:
       - name: Build lame_enc.dll
         run: cargo build -p kiln-lame
 
+      # Every test binary runs, so one run shows every failure.
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Release build size
         shell: pwsh
