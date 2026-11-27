@@ -650,7 +650,14 @@ mod tests {
         // entries: the user, SYSTEM and Administrators.
         assert!(sddl.starts_with("D:P"), "{sddl}");
         assert_eq!(sddl.matches("(A;").count(), 3, "{sddl}");
-        assert!(sddl.contains(&format!(";;;{sid})")), "{sddl}");
+        // SDDL names the built-in Administrator account (RID 500, as a CI
+        // runner's account can be) LA, not by its SID.
+        let user = if sid.ends_with("-500") {
+            "LA".to_owned()
+        } else {
+            sid.clone()
+        };
+        assert!(sddl.contains(&format!(";;;{user})")), "{sddl}");
         assert!(sddl.contains(";;;SY)") && sddl.contains(";;;BA)"), "{sddl}");
         assert!(is_users_own(&dir, &sid));
         // A folder made the plain way inherits its DACL: not the user's own
