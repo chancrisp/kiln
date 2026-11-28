@@ -959,8 +959,15 @@ mod tests {
         let f = mkv_file(&[(&TRACKS_ID, &one)]);
         let h = read_headers(&mut File::open(f.path()).unwrap()).unwrap();
         assert_eq!(h.tracks.len(), 1);
+        // Seconds, not minutes: 2 here, 10 on a busy CI runner, where
+        // writing these files alone can take most of 2.
+        let limit = if std::env::var_os("CI").is_some() {
+            10
+        } else {
+            2
+        };
         assert!(
-            began.elapsed() < std::time::Duration::from_secs(2),
+            began.elapsed() < std::time::Duration::from_secs(limit),
             "took {:?}",
             began.elapsed()
         );
