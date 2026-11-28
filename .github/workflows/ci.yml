@@ -110,7 +110,9 @@ jobs:
           cargo build --release -p kiln-app -p kiln-cli
           $app = Get-Item target/release/kiln-app.exe
           "kiln-app.exe is {0:N2} MB" -f ($app.Length / 1MB)
-          if ($app.Length -gt 16MB) { throw "kiln-app.exe is over the 16 MB budget." }
+          # 44 MB: the 0.1.0 build with Kiln's own document and video
+          # engines is about 39 MB, so a sudden jump still stops here.
+          if ($app.Length -gt 44MB) { throw "kiln-app.exe is over the 44 MB budget." }
 
   # Kiln is GPL-3.0-or-later. Every crate it builds with must carry a licence
   # that may be combined with it; deny.toml lists the ones allowed.
