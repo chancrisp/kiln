@@ -177,10 +177,29 @@ jobs:
           # made from the COPYING, LICENSE (or LICENCE), PATENTS, COPYRIGHT and
           # NOTICE files at the top of its source. A library with none stops
           # the build, so no notice can go missing.
+          # .cache/downloads holds the source of every stage FFmpeg-Builds
+          # has, built or not (libdrm is Linux only, AviSynth GPL only). The
+          # Dockerfile generate.sh wrote for this target and variant names
+          # only the stages that are built, one STAGENAME each, so the
+          # notices come from those.
+          stages=$(grep -oE 'STAGENAME="[^"]+"' FFmpeg-Builds/Dockerfile | sed -E 's/^STAGENAME="(.*)"$/\1/' | sort -u)
+          if [ -z "$stages" ]; then
+            echo "::error::FFmpeg-Builds/Dockerfile names no stages. Check how this FFmpeg-Builds commit writes it."
+            exit 1
+          fi
           mkdir -p out/ffmpeg/licenses unpacked-sources
           missing=()
-          for item in "$downloads"/*; do
-            lib=$(basename "$item" | sed -E 's/\.(tar\.(gz|xz|bz2|zst)|tgz|tar|zip)$//')
+          for lib in $stages; do
+            # download.sh keeps <stage>_<hash>.tar.xz and a <stage>.tar.xz
+            # link to it. A stage with neither fetches no source.
+            item="$downloads/$lib.tar.xz"
+            if [ ! -e "$item" ]; then
+              for f in "$downloads/${lib}_"*; do item=$f; break; done
+            fi
+            if [ ! -e "$item" ]; then
+              echo "$lib: no source download"
+              continue
+            fi
             src="unpacked-sources/$lib"
             mkdir -p "$src"
             if [ -d "$item" ]; then
