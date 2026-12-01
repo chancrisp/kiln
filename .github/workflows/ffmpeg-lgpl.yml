@@ -12,8 +12,8 @@ name: FFmpeg LGPL build
 #                          licenses\ (each built-in library's notices),
 #                          LICENSE.txt and BUILD.txt
 #   ffmpeg-source.zip      FFmpeg's source at the commit built, the source of
-#                          every library the scripts fetched, the scripts
-#                          themselves and this workflow
+#                          every library built into it (without git history),
+#                          the scripts themselves and this workflow
 #   SHA256SUMS             the SHA-256 of the two zips
 #   builds-commit.txt      the FFmpeg-Builds commit it was built with
 #
@@ -200,6 +200,7 @@ jobs:
           fi
           mkdir -p out/ffmpeg/licenses unpacked-sources
           missing=()
+          built=()
           for lib in $stages; do
             # download.sh keeps <stage>_<hash>.tar.xz and a <stage>.tar.xz
             # link to it. A stage with neither fetches no source.
@@ -221,6 +222,7 @@ jobs:
                 *) tar -xf "$item" -C "$src" ;;
               esac
             fi
+            built+=("$lib")
             notices=$(find "$src" -maxdepth 3 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'PATENTS*' -o -iname 'COPYRIGHT*' -o -iname 'NOTICE*' \) | sort)
             if [ -z "$notices" ] && [ "$lib" = 50-ffnvcodec ]; then
               # nv-codec-headers has no licence file: each of its headers
@@ -269,12 +271,24 @@ jobs:
           mkdir -p source/kiln
           git -C ffmpeg-src archive --format=tar --prefix=FFmpeg/ HEAD | tar -x -C source
           git -C FFmpeg-Builds archive --format=tar --prefix=FFmpeg-Builds/ HEAD | tar -x -C source
-          cp -r "$downloads" source/downloads
+          # The source of each library built, once each and without its git
+          # history: the downloads hold every stage, built or not, a second
+          # name for each, and each clone's .git, which comes to over 4 GB,
+          # past the 2 GB a release file may be.
+          mkdir -p source/downloads
+          for lib in "${built[@]}"; do
+            tar -C "unpacked-sources/$lib" --exclude-vcs -cf - . | xz -T0 -6 > "source/downloads/$lib.tar.xz"
+          done
           cp kiln/.github/workflows/ffmpeg-lgpl.yml source/kiln/
           cp ffmpeg-commit.txt source/kiln/
           printf '%s\n' "$BUILDS_COMMIT" > source/kiln/builds-commit.txt
           (cd source && zip -q -r -9 ../out/ffmpeg-source.zip .)
           ls -l out/ffmpeg-source.zip
+          size=$(stat -c %s out/ffmpeg-source.zip)
+          if [ "$size" -ge 2147483648 ]; then
+            echo "::error::ffmpeg-source.zip is $size bytes, past the 2 GiB a release file may be."
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
