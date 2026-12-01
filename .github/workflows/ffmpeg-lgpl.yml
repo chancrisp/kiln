@@ -129,16 +129,6 @@ jobs:
           git -C FFmpeg-Builds fetch -q --depth 1 "$BUILDS_REPO" "$BUILDS_COMMIT"
           git -C FFmpeg-Builds checkout -q --detach FETCH_HEAD
 
-      - name: Fetch FFmpeg's source
-        run: |
-          set -euo pipefail
-          commit=$(git ls-remote "$FFMPEG_REPO" "refs/heads/$FFMPEG_BRANCH" | cut -f1)
-          test -n "$commit"
-          git init -q ffmpeg-src
-          git -C ffmpeg-src fetch -q --depth 1 "$FFMPEG_REPO" "$commit"
-          git -C ffmpeg-src checkout -q --detach FETCH_HEAD
-          echo "$commit" > ffmpeg-commit.txt
-
       - name: Build the images
         # This fetches the source of every library into .cache/downloads.
         working-directory: FFmpeg-Builds
@@ -147,6 +137,27 @@ jobs:
       - name: Build FFmpeg
         working-directory: FFmpeg-Builds
         run: ./build.sh "$TARGET" "$VARIANT" "$ADDIN"
+
+      # build.sh clones the branch's head when it starts, hours after this run
+      # began, so the commit built is read from the name it gives the build
+      # (ffmpeg-n7.1.2-12-g<commit>-win64-...), not from the branch now.
+      - name: Fetch FFmpeg's source
+        run: |
+          set -euo pipefail
+          zips=(FFmpeg-Builds/artifacts/*.zip)
+          test "${#zips[@]}" -eq 1
+          name=$(basename "${zips[0]}")
+          git init -q ffmpeg-src
+          git -C ffmpeg-src fetch -q --depth 200 "$FFMPEG_REPO" "refs/heads/$FFMPEG_BRANCH"
+          if [[ "$name" =~ -g([0-9a-f]{7,40})- ]]; then
+            commit=$(git -C ffmpeg-src rev-parse --verify "${BASH_REMATCH[1]}^{commit}")
+          else
+            echo "::warning::$name names no commit; taking the head of $FFMPEG_BRANCH."
+            commit=$(git -C ffmpeg-src rev-parse FETCH_HEAD)
+          fi
+          git -C ffmpeg-src checkout -q --detach "$commit"
+          echo "$commit" > ffmpeg-commit.txt
+          echo "FFmpeg built: $name, commit $commit"
 
       - name: Lay out the ffmpeg folder
         run: |
@@ -211,6 +222,32 @@ jobs:
               esac
             fi
             notices=$(find "$src" -maxdepth 3 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'PATENTS*' -o -iname 'COPYRIGHT*' -o -iname 'NOTICE*' \) | sort)
+            if [ -z "$notices" ] && [ "$lib" = 50-ffnvcodec ]; then
+              # nv-codec-headers has no licence file: each of its headers
+              # opens with its own MIT notice. The notice of every header,
+              # in each of the SDK versions fetched, goes in, each text once.
+              out="out/ffmpeg/licenses/$lib.txt"
+              : > "$out"
+              declare -A seen=()
+              headers=0
+              while IFS= read -r file; do
+                block=$(awk 'NR == 1 && !/^\/\*/ { exit } { print } /\*\// { exit }' "$file")
+                if ! grep -q 'Permission is hereby granted' <<< "$block"; then
+                  echo "::error::${file#"$src"/} doesn't open with the MIT notice nv-codec-headers' headers carry."
+                  exit 1
+                fi
+                headers=$((headers + 1))
+                [ -n "${seen[$block]:-}" ] && continue
+                seen[$block]=1
+                printf '==== %s ====\n\n%s\n\n' "${file#"$src"/}" "$block" >> "$out"
+              done < <(find "$src" -type f -path '*/include/ffnvcodec/*.h' | sort)
+              if [ "$headers" -eq 0 ]; then
+                echo "::error::No include/ffnvcodec headers found in the source of $lib."
+                exit 1
+              fi
+              echo "$lib: the notices of $headers headers, ${#seen[@]} different"
+              continue
+            fi
             if [ -z "$notices" ]; then
               missing+=("$lib")
               continue
