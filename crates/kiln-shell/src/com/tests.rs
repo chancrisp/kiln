@@ -41,9 +41,17 @@ fn command() -> (IExplorerCommand, Recorder) {
 /// the shell's array of them in the order given.
 fn selection(names: &[&str]) -> (TempDir, IShellItemArray, Vec<PathBuf>) {
     let dir = tempfile::tempdir().expect("a temp folder");
+    // The shell names items by their long path, and TEMP can be a short
+    // one (GitHub's runners have `C:\Users\RUNNER~1\...`), so the paths
+    // the tests expect are the long ones too.
+    let long = fs::canonicalize(dir.path()).expect("the temp folder's long path");
+    let long = long
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map_or(long.clone(), PathBuf::from);
     let mut paths = Vec::new();
     for name in names {
-        let path = dir.path().join(name.trim_end_matches('/'));
+        let path = long.join(name.trim_end_matches('/'));
         if name.ends_with('/') {
             fs::create_dir(&path).unwrap();
         } else {
