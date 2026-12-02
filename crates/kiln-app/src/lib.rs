@@ -7,6 +7,7 @@ pub mod actions;
 pub mod anim;
 pub mod autostart;
 pub mod controls;
+pub mod convert_menu;
 pub mod credit;
 pub mod diag;
 pub mod drag_watch;
@@ -26,6 +27,9 @@ pub mod tune_sheet;
 pub mod update;
 pub mod ways_in;
 pub mod wheel;
+
+#[cfg(windows)]
+pub mod packaged;
 
 #[cfg(windows)]
 pub mod win;

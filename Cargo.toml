@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kiln-core", "crates/kiln-cli", "crates/kiln-app", "crates/kiln-media", "crates/kiln-lame", "crates/kiln-doc"]
+members = ["crates/kiln-core", "crates/kiln-cli", "crates/kiln-app", "crates/kiln-media", "crates/kiln-lame", "crates/kiln-doc", "crates/kiln-shell"]
 
 [workspace.package]
 version = "0.1.0"

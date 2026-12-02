@@ -263,6 +263,9 @@ pub struct Facts {
     pub contrast: bool,
     /// `winget.exe` was found, so a missing helper can be installed with it.
     pub winget: bool,
+    /// Kiln runs from its Microsoft Store package, which the Store updates:
+    /// the version card has no Check for updates.
+    pub packaged: bool,
 }
 
 /// The cards' glyphs (mock screen 6), Segoe Fluent Icons (the same code
@@ -586,10 +589,11 @@ pub fn page(s: &Settings, facts: &Facts, open: [bool; 5], hooks_refused: bool) -
             label: format!("Kiln {CURRENT}"),
             note: (facts.update != UpdateState::Idle).then_some(update_note),
             alert: matches!(facts.update, UpdateState::Failed(_)),
-            body: Body::Buttons(vec![(
-                Control::CheckUpdates,
-                facts.update.button().to_owned(),
-            )]),
+            body: Body::Buttons(if facts.packaged {
+                Vec::new()
+            } else {
+                vec![(Control::CheckUpdates, facts.update.button().to_owned())]
+            }),
         },
         card(
             Card::Diagnostics,
@@ -1546,6 +1550,23 @@ mod tests {
         // Nothing on the card promises a conversion.
         let c = helper_card(Helper::Office, &facts, false);
         assert!(!format!("{c:?}").contains("PDF"));
+    }
+
+    #[test]
+    fn the_store_package_has_no_update_check() {
+        let facts = Facts {
+            packaged: true,
+            update: UpdateState::Available("9.0.0".into()),
+            ..Facts::default()
+        };
+        let page = page_of(&Settings::default(), &facts);
+        assert_eq!(
+            page.card(Card::Version).unwrap().body,
+            Body::Buttons(vec![])
+        );
+        assert!(!page
+            .cards()
+            .any(|c| matches!(&c.body, Body::Buttons(b) if b.iter().any(|(k, _)| *k == Control::CheckUpdates))));
     }
 
     #[test]

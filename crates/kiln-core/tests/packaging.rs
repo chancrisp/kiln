@@ -102,6 +102,110 @@ fn the_open_with_list_matches_the_registry() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+const CONVERT_MENU: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/convert-menu.wxs"
+);
+
+/// The Convert to menu: per machine like Open with, only under an
+/// extension's own `shell\KilnConvert` (never its default value or another
+/// verb), each entry running Kiln with a format the registry makes from that
+/// type, and removed again with the package. Which formats each type lists
+/// is the app's own rule: a test in kiln-app (`convert_menu`) keeps the
+/// file equal to what the code writes.
+#[test]
+fn the_convert_menu_is_per_machine_and_only_runs_kiln_with_a_format() {
+    let text = std::fs::read_to_string(CONVERT_MENU)
+        .unwrap_or_else(|e| panic!("cannot read {CONVERT_MENU}: {e}"));
+    let registry = Registry::builtin();
+    let inputs: BTreeSet<String> = registry.input_extensions().into_iter().collect();
+    let mut problems: Vec<String> = vec![];
+    let mut types: BTreeSet<String> = BTreeSet::new();
+    let mut removed: BTreeSet<String> = BTreeSet::new();
+    let prefix = r"Software\Classes\SystemFileAssociations\.";
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        let is_value = line.contains("<RegistryValue");
+        let is_removal = line.contains("<RemoveRegistryKey");
+        if !is_value && !is_removal {
+            continue;
+        }
+        if !line.contains(r#"Root="HKLM""#) {
+            problems.push(format!("line {n}: not in HKLM"));
+        }
+        let Some(rest) = line.split_once(&format!(r#"Key="{prefix}"#)).map(|x| x.1) else {
+            problems.push(format!("line {n}: a key outside SystemFileAssociations"));
+            continue;
+        };
+        let key = rest.split_once('"').map_or(rest, |k| k.0);
+        let Some((ext, under)) = key.split_once('\\') else {
+            problems.push(format!("line {n}: a value on the extension's own key"));
+            continue;
+        };
+        if !under.starts_with(r"shell\KilnConvert") {
+            problems.push(format!("line {n}: a key outside shell\\KilnConvert"));
+        }
+        if !inputs.contains(ext) {
+            problems.push(format!("line {n}: .{ext} is not a Kiln input"));
+        }
+        if is_removal {
+            if !line.contains(r#"Action="removeOnUninstall""#) || under != r"shell\KilnConvert" {
+                problems.push(format!("line {n}: a removal that isn't the whole menu's"));
+            }
+            removed.insert(ext.to_string());
+            continue;
+        }
+        types.insert(ext.to_string());
+        if under.ends_with(r"\command") {
+            // "[INSTALLFOLDER]kiln-app.exe" --to=<format> "%1", a format
+            // Kiln makes from this type.
+            let to = line
+                .split_once("Value='")
+                .and_then(|v| v.1.split_once("' "))
+                .and_then(|v| v.0.strip_prefix(r#""[INSTALLFOLDER]kiln-app.exe" --to="#))
+                .and_then(|v| v.strip_suffix(r#" "%1""#));
+            let ok = to.is_some_and(|to| {
+                registry
+                    .format(ext)
+                    .is_some_and(|from| registry.targets(from).iter().any(|t| t.ext == to))
+            });
+            if !ok {
+                problems.push(format!(
+                    "line {n}: a command that isn't Kiln --to=<format> \"%1\""
+                ));
+            }
+        }
+        if line.contains(r#"Name="MUIVerb""#)
+            && !under.contains(r"\shell\")
+            && !line.contains(r#"Value="Convert to""#)
+        {
+            problems.push(format!(
+                "line {n}: the parent entry isn't exactly Convert to"
+            ));
+        }
+    }
+    assert!(!types.is_empty(), "the menu is empty");
+    assert_eq!(
+        types, removed,
+        "every type's menu is removed with the package"
+    );
+    assert!(
+        !types.contains("ts"),
+        "TypeScript shares .ts with MPEG-TS, as Open with notes"
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    // The MSI installs it, and the script builds it in.
+    let msi = std::fs::read_to_string(MSI).unwrap();
+    assert!(msi.contains(r#"<ComponentGroupRef Id="ConvertMenu" />"#));
+    assert!(text.contains(r#"<ComponentGroup Id="ConvertMenu" Directory="INSTALLFOLDER">"#));
+    let script = std::fs::read_to_string(PACKAGE_SCRIPT).unwrap();
+    assert!(
+        script.contains(r"packaging\convert-menu.wxs"),
+        "package.ps1's wix build leaves the Convert to menu out"
+    );
+}
+
 const MSI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/kiln.wxs");
 const PACKAGE_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/package.ps1");
 
@@ -1954,4 +2058,358 @@ fn the_donation_links_are_filled_in_and_no_placeholder_ships() {
         }
     }
     assert!(found.is_empty(), "a Ko-fi placeholder is left: {found:#?}");
+}
+
+const MSIX_MANIFEST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/msix/AppxManifest.xml"
+);
+const MSIX_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/msix.ps1");
+
+#[test]
+fn the_msix_manifest_offers_the_same_file_types_as_the_msi() {
+    let manifest = read(MSIX_MANIFEST);
+    let types: BTreeSet<String> = manifest
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("<uap:FileType>.")?
+                .strip_suffix("</uap:FileType>")
+                .map(str::to_string)
+        })
+        .collect();
+    let wxs = read(FRAGMENT);
+    let msi: BTreeSet<String> = quoted_after(
+        wxs.lines()
+            .filter(|l| l.contains(r"\kiln-app.exe\SupportedTypes")),
+        "Name=\".",
+    );
+    assert!(!msi.is_empty());
+    if let Some(problem) = compare("the MSIX's file types", &types, &msi) {
+        panic!("{problem}");
+    }
+    // The count of `<uap:FileType>` lines is the count of types: none twice.
+    assert_eq!(manifest.matches("<uap:FileType>").count(), types.len());
+}
+
+#[test]
+fn the_msix_manifest_runs_kiln_as_the_msi_does() {
+    let m = read(MSIX_MANIFEST);
+    for want in [
+        r#"Executable="kiln-app.exe" EntryPoint="Windows.FullTrustApplication""#,
+        r#"<rescap:Capability Name="runFullTrust" />"#,
+        r#"<uap:Protocol Name="kiln">"#,
+        r#"Alias="kiln.exe""#,
+        r#"<uap3:Extension Category="windows.appExecutionAlias" Executable="kiln.exe""#,
+        r#"<DisplayName>Kiln</DisplayName>"#,
+        r#"Name="Windows.Desktop" MinVersion="10.0.17763.0""#,
+        r#"Name="{{IDENTITY_NAME}}""#,
+        r#"Publisher="{{PUBLISHER}}""#,
+        r#"<PublisherDisplayName>{{PUBLISHER_DISPLAY_NAME}}</PublisherDisplayName>"#,
+    ] {
+        assert!(m.contains(want), "the MSIX manifest lacks {want}");
+    }
+    // The MSI's link is the same scheme.
+    assert!(read(MSI).contains(r"Software\Classes\kiln"));
+    // The start-up task is the one Kiln asks Windows for.
+    let code = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kiln-app/src/packaged.rs"
+    ));
+    assert!(
+        code.contains(r#"STARTUP_TASK: &str = "KilnStartup""#)
+            && m.contains(r#"<uap5:StartupTask TaskId="KilnStartup""#),
+        "the start-up task's id differs between the manifest and packaged.rs"
+    );
+}
+
+#[test]
+fn the_msix_version_follows_cargo_toml() {
+    let script = read(MSIX_SCRIPT);
+    assert!(
+        script.contains(r#"Select-String -Path Cargo.toml -Pattern '^version = "(.+)"'"#),
+        "msix.ps1 doesn't read the version from Cargo.toml"
+    );
+    assert!(
+        script.contains(r#"(($version -replace '-.*$', '') + '.0')"#),
+        "msix.ps1 doesn't make the four-part version from it"
+    );
+    assert!(read(MSIX_MANIFEST).contains(r#"Version="{{VERSION}}""#));
+    let cargo = read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"));
+    let version = cargo
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .and_then(|v| v.split('"').next())
+        .expect("a version in Cargo.toml");
+    let numeric = version.split('-').next().unwrap();
+    assert_eq!(numeric.split('.').count(), 3, "{version}");
+    assert!(script.contains(r#"Kiln-$version-x64.msix"#));
+}
+
+#[test]
+fn the_msix_is_unsigned_and_its_test_identity_installs_unsigned() {
+    let script = read(MSIX_SCRIPT);
+    assert!(script.contains("OID.2.25.311729368913984317654407730594956997722=1"));
+    // The OID is in the local test identity's branch only.
+    let (before, test_identity) = script.split_once("if ($given.Count -eq 0) {").unwrap();
+    assert!(!before.contains("OID.2.25."));
+    assert!(test_identity
+        .split(
+            "
+}
+"
+        )
+        .next()
+        .unwrap()
+        .contains("OID.2.25."));
+    for signing in ["signtool", "SignPath", "Azure"] {
+        assert!(!script.contains(signing), "msix.ps1 mentions {signing}");
+    }
+}
+
+#[test]
+fn the_release_builds_the_msix_but_neither_signs_nor_publishes_it() {
+    let text = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/release.yml"
+    ));
+    let package = job(&text, "package");
+    let build = package
+        .split("- name: Build the MSIX")
+        .nth(1)
+        .expect("the package job builds the MSIX");
+    let build = build.split("\n      # ").next().unwrap();
+    for var in [
+        "KILN_MSIX_NAME",
+        "KILN_MSIX_PUBLISHER",
+        "KILN_MSIX_PUBLISHER_DISPLAY_NAME",
+    ] {
+        assert!(build.contains(&format!("vars.{var}")), "{var}");
+    }
+    assert!(build.contains("./packaging/msix.ps1"));
+    assert!(build.contains("name: kiln-msix") && build.contains("path: dist/*.msix"));
+    // Built after the MSI, from the staged (signed) files.
+    assert!(package.find("./packaging/package.ps1 -Pack") < package.find("Build the MSIX"));
+    // Not in SHA256SUMS.txt, the release's files, or the signing rounds.
+    let package_script = read(PACKAGE_SCRIPT);
+    assert!(
+        !package_script.contains("msix"),
+        "package.ps1 holds the MSIX"
+    );
+    assert!(!build.to_lowercase().contains("sign"), "the MSIX is signed");
+    let draft = package.split("- name: Draft the release").nth(1).unwrap();
+    assert!(!draft.contains("msix"), "the release draft holds the MSIX");
+    let packages = package
+        .split("name: kiln-packages")
+        .nth(1)
+        .and_then(|t| t.split("\n\n").next())
+        .expect("the packages' upload");
+    assert!(!packages.contains("msix"), "kiln-packages holds the MSIX");
+}
+
+const SHELL_COM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../kiln-shell/src/com.rs");
+const SHELL_SELECTION: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kiln-shell/src/selection.rs"
+);
+
+/// `CLSID_CONVERT_TO` as the manifest writes a class id.
+fn shell_clsid() -> String {
+    let code = read(SHELL_COM);
+    let hex = code
+        .split("CLSID_CONVERT_TO: GUID = GUID::from_u128(0x")
+        .nth(1)
+        .and_then(|t| t.split(')').next())
+        .expect("the menu's class id in kiln-shell")
+        .replace('_', "")
+        .to_uppercase();
+    assert_eq!(hex.len(), 32, "{hex}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+#[test]
+fn the_msix_registers_the_native_convert_menu_with_the_dlls_class() {
+    let m = read(MSIX_MANIFEST);
+    let clsid = shell_clsid();
+    for want in [
+        r#"<desktop4:Extension Category="windows.fileExplorerContextMenus">"#.to_string(),
+        r#"<desktop5:ItemType Type="*">"#.to_string(),
+        format!(r#"<desktop5:Verb Id="KilnConvert" Clsid="{clsid}" />"#),
+        r#"<com:Extension Category="windows.comServer">"#.to_string(),
+        "<com:SurrogateServer".to_string(),
+        format!(r#"<com:Class Id="{clsid}" Path="kiln_shell.dll" ThreadingModel="STA" />"#),
+    ] {
+        assert!(m.contains(&want), "the MSIX manifest lacks {want}");
+    }
+    // The namespaces are declared, and ignorable where Windows predates them.
+    let root = m.split("<Identity").next().unwrap();
+    for (prefix, uri) in [
+        (
+            "desktop4",
+            "http://schemas.microsoft.com/appx/manifest/desktop/windows10/4",
+        ),
+        (
+            "desktop5",
+            "http://schemas.microsoft.com/appx/manifest/desktop/windows10/5",
+        ),
+        (
+            "com",
+            "http://schemas.microsoft.com/appx/manifest/com/windows10",
+        ),
+    ] {
+        assert!(
+            root.contains(&format!(r#"xmlns:{prefix}="{uri}""#)),
+            "{prefix}"
+        );
+        let ignorable = root
+            .split("IgnorableNamespaces=\"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .expect("IgnorableNamespaces");
+        assert!(
+            ignorable.split(' ').any(|p| p == prefix),
+            "{prefix} isn't ignorable"
+        );
+    }
+    // One class, one menu: nothing else is registered, and no words are
+    // added (a tooltip, a help string).
+    assert_eq!(m.matches("<desktop5:Verb ").count(), 1);
+    assert_eq!(m.matches("<com:Class ").count(), 1);
+    assert!(!m.to_lowercase().contains("tooltip"));
+    // Its DLL is the kiln-shell crate's cdylib, and msix.ps1 adds it.
+    let cargo = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kiln-shell/Cargo.toml"
+    ));
+    assert!(cargo.contains(r#"name = "kiln_shell""#) && cargo.contains("cdylib"));
+    let script = read(MSIX_SCRIPT);
+    assert!(script.contains("cargo build --release --locked -p kiln-shell"));
+    assert!(script.contains(r#"Join-Path $layout 'kiln_shell.dll'"#));
+}
+
+#[test]
+fn the_native_menu_is_only_in_the_msix() {
+    // Nothing registers the DLL in the MSI or the ZIP, so neither holds it,
+    // and the staged files that are signed never include it.
+    let release = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/release.yml"
+    ));
+    let others = [
+        ("package.ps1", read(PACKAGE_SCRIPT)),
+        ("kiln.wxs", read(MSI)),
+        (
+            "convert-menu.wxs",
+            read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../packaging/convert-menu.wxs"
+            )),
+        ),
+        ("open-with-types.wxs", read(FRAGMENT)),
+        (
+            "kiln-files.xml",
+            read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../packaging/signpath/kiln-files.xml"
+            )),
+        ),
+        (
+            "kiln-msi.xml",
+            read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../packaging/signpath/kiln-msi.xml"
+            )),
+        ),
+        (
+            "check-signatures.ps1",
+            read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../packaging/check-signatures.ps1"
+            )),
+        ),
+        ("release.yml", release),
+    ];
+    for (name, text) in &others {
+        let lower = text.to_lowercase();
+        assert!(
+            !lower.contains("kiln_shell") && !lower.contains("kiln-shell"),
+            "{name} mentions the native menu's DLL"
+        );
+    }
+}
+
+#[test]
+fn the_native_menu_stays_small_and_safe_inside_explorers_process_tree() {
+    let cargo = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kiln-shell/Cargo.toml"
+    ));
+    let deps = cargo
+        .split("[dependencies]")
+        .nth(1)
+        .unwrap_or("")
+        .to_string()
+        + cargo.split("[target.").nth(1).unwrap_or("");
+    assert!(
+        !deps
+            .split("[dev-dependencies]")
+            .next()
+            .unwrap()
+            .contains("kiln-"),
+        "kiln-shell links another Kiln crate"
+    );
+    let lib = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kiln-shell/src/lib.rs"
+    ));
+    assert!(lib.contains("#![deny(unsafe_op_in_unsafe_fn)]"));
+    // No unwrap, expect, panic, printing or file use outside the tests.
+    for (name, text) in [
+        ("com.rs", read(SHELL_COM)),
+        ("selection.rs", read(SHELL_SELECTION)),
+    ] {
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        for bad in [
+            ".unwrap()",
+            ".expect(",
+            "panic!(",
+            "println!",
+            "eprintln!",
+            "dbg!(",
+            "std::fs",
+            "File::",
+            "thread::sleep",
+            "WaitForSingleObject",
+        ] {
+            assert!(!code.contains(bad), "kiln-shell/{name} has {bad}");
+        }
+    }
+    // Every `unsafe` block says why it is sound.
+    let com = read(SHELL_COM);
+    let code = com.split("#[cfg(test)]").next().unwrap();
+    for (i, line) in code.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("unsafe {") || t.contains("= unsafe {") || t.contains("{ unsafe {") {
+            let above: Vec<&str> = code.lines().take(i).collect();
+            assert!(
+                above.iter().rev().take(6).any(|l| l.contains("SAFETY")),
+                "an unsafe block without a SAFETY note at kiln-shell/com.rs line {}",
+                i + 1
+            );
+        }
+    }
+    // The flag is the one Kiln reads.
+    let autostart = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kiln-app/src/autostart.rs"
+    ));
+    assert!(autostart.contains(r#"pub const TO: &str = "--to=";"#));
+    assert!(read(SHELL_SELECTION).contains(r#"pub const TO: &str = "--to=";"#));
 }

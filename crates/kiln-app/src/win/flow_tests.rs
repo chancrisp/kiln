@@ -6810,3 +6810,104 @@ fn with_no_format_to_set_in_the_list_there_is_no_options_row() {
         assert_eq!(footer_row(app), None);
     });
 }
+
+/// What Explorer's Convert to menu does for each file it starts Kiln with:
+/// one launch, one message, one file.
+fn convert_launches(rig: &Rig, to: &str, files: &[PathBuf]) {
+    for f in files {
+        rig.app(|app| app.convert_arrived(to.to_owned(), vec![f.clone()]));
+    }
+}
+
+#[test]
+fn twelve_files_from_the_convert_to_menu_each_start_once() {
+    // Twelve launches, one per photo, each handing its file to the window.
+    let rig = empty_rig();
+    let files: Vec<PathBuf> = (0..12)
+        .map(|i| a_png(&rig, &format!("{i:02}.png")))
+        .collect();
+    convert_launches(&rig, "jpg", &files);
+    assert!(pump_until(&rig, Duration::from_secs(30), |app| files
+        .iter()
+        .all(|f| app.files.index_of(f).is_some_and(|i| app
+            .files
+            .entries()[i]
+            .last
+            == Some(Action::Convert("jpg".into()))))));
+    rig.app(|app| {
+        assert_eq!(app.files.len(), 12);
+        // Every file was asked of the runner, none twice, and none waits
+        // on a choice: no wheel, no sheet.
+        let asked: Vec<&PathBuf> = app.work.jobs.values().flat_map(|j| &j.paths).collect();
+        let distinct: HashSet<&&PathBuf> = asked.iter().collect();
+        assert_eq!(asked.len(), distinct.len(), "none twice");
+        assert!(app.wheel.is_none());
+        assert!(app.sheet.is_none());
+        app.work.runner.cancel_all();
+    });
+}
+
+#[test]
+fn a_file_named_twice_or_already_becoming_that_format_starts_once() {
+    let rig = empty_rig();
+    let png = a_png(&rig, "a.png");
+    rig.app(|app| {
+        app.convert_arrived("jpg".into(), vec![png.clone(), png.clone()]);
+    });
+    assert!(pump_until(&rig, Duration::from_secs(30), |app| app
+        .files
+        .index_of(&png)
+        .is_some_and(|i| app.files.entries()[i].last.is_some())));
+    rig.app(|app| {
+        let jobs = app.work.jobs.len();
+        // Held running, as a long conversion is: a second launch for the
+        // same file and format starts nothing more.
+        let i = app.files.index_of(&png).unwrap();
+        app.files.entries_mut()[i].job = JobState::Running {
+            action: Action::Convert("jpg".into()),
+            fraction: None,
+            started: None,
+        };
+        app.convert_arrived("jpg".into(), vec![png.clone()]);
+        assert_eq!(app.work.jobs.len(), jobs);
+        app.work.runner.cancel_all();
+    });
+}
+
+#[test]
+fn a_format_kiln_does_not_have_lists_the_files_and_converts_nothing() {
+    let rig = empty_rig();
+    let png = a_png(&rig, "a.png");
+    rig.app(|app| app.convert_arrived("nosuchformat".into(), vec![png.clone()]));
+    assert!(pump_until(&rig, Duration::from_secs(30), |app| app
+        .files
+        .index_of(&png)
+        .is_some()));
+    rig.app(|app| {
+        let i = app.files.index_of(&png).unwrap();
+        assert_eq!(app.files.entries()[i].job, JobState::Idle);
+        assert!(app.files.entries()[i].last.is_none());
+        assert!(app.work.jobs.is_empty());
+    });
+}
+
+#[test]
+fn files_to_convert_that_come_under_a_dialog_wait_and_then_start() {
+    let rig = empty_rig();
+    let png = a_png(&rig, "a.png");
+    rig.app(|app| {
+        app.work.scanning = true;
+        app.convert_arrived("jpg".into(), vec![png.clone()]);
+        assert!(app.files.index_of(&png).is_none(), "not listed yet");
+        assert_eq!(app.incoming.queued_convert.len(), 1);
+        app.wake.send(Event::Swept);
+    });
+    assert!(pump_until(&rig, Duration::from_secs(30), |app| app
+        .files
+        .index_of(&png)
+        .is_some_and(|i| app.files.entries()[i].last.is_some())));
+    rig.app(|app| {
+        assert!(app.incoming.queued_convert.is_empty());
+        app.work.runner.cancel_all();
+    });
+}

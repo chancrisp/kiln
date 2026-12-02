@@ -79,7 +79,7 @@ use kiln_core::{
 use crate::a11y;
 use crate::actions;
 use crate::anim::{self, Tween};
-use crate::autostart::{self, Autostart, Launch, RunKey};
+use crate::autostart::{self, Autostart, Launch};
 use crate::diag;
 use crate::drag_watch::Verdict;
 use crate::help::{self, HelpSection};
@@ -4389,6 +4389,7 @@ impl App {
             system_light: self.prefs.system_light,
             contrast: self.prefs.contrast.is_some(),
             winget: self.engines.winget.is_some(),
+            packaged: crate::packaged::is_packaged(),
             // As the engines thread last found it, and only for the folder
             // chosen now.
             save_to_missing: self.engines.save_to.as_ref().is_some_and(|(d, missing)| {
@@ -4785,7 +4786,7 @@ impl App {
             return didnt_open(self);
         };
         self.effect(Effect::Open {
-            target: dir,
+            target: crate::packaged::on_disk(dir),
             then: Box::new(move |app, opened| {
                 if !opened {
                     didnt_open(app);
@@ -7174,7 +7175,11 @@ pub fn run() -> Result<()> {
     // Files dropped on the app icon arrive as arguments. With Kiln already
     // open they go to that window instead. `--background` (the start-up
     // entry) with no files starts with no window shown.
-    let launch = Launch::parse(std::env::args_os().skip(1));
+    let mut launch = Launch::parse(std::env::args_os().skip(1));
+    // Packaged, Windows starts the start-up task with no arguments.
+    if crate::packaged::started_by_startup_task() {
+        launch.background = true;
+    }
     // A notification's `kiln:` link, which is all a launch with one
     // carries (`Launch::parse`): only the Kiln that showed the
     // notification acts on it, and none is started for it.
@@ -7195,12 +7200,14 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let hidden = launch.hidden();
+    // Explorer's Convert to menu: `--to=<format>` with the files.
+    let to = launch.to.take();
     let files: Vec<PathBuf> = launch
         .files
         .into_iter()
         .map(|a| std::path::absolute(&a).unwrap_or(a))
         .collect();
-    let first = match handoff::claim(&files, hidden) {
+    let first = match handoff::claim(&files, to.as_deref(), hidden) {
         handoff::Claim::First(first) => first,
         handoff::Claim::HandedOff => return Ok(()),
         // The running Kiln's window is there but wouldn't take the files:
@@ -7227,7 +7234,7 @@ pub fn run() -> Result<()> {
     unsafe {
         OleInitialize(None)?;
     }
-    let result = run_window(files, hidden);
+    let result = run_window(files, to, hidden);
     // Before the process ends: a device let go of while it ends fails
     // its exit.
     render::gpu::forget_shared_device();
@@ -7242,7 +7249,7 @@ pub fn run() -> Result<()> {
 /// left alone, and none is made.
 fn take_over_startup(from: &Path) {
     log(&format!("took over from the Kiln at {}", from.display()));
-    let (Some(key), Ok(exe)) = (RunKey::user(), std::env::current_exe()) else {
+    let (Some(key), Ok(exe)) = (autostart::user_store(), std::env::current_exe()) else {
         return;
     };
     match autostart::repoint_to(&key, &exe) {
@@ -7256,7 +7263,7 @@ fn take_over_startup(from: &Path) {
 /// uninstall, and a start in the background with the drag-wheel off, both
 /// before any window.
 fn forget_startup() {
-    let (Some(key), Ok(exe)) = (RunKey::user(), std::env::current_exe()) else {
+    let (Some(key), Ok(exe)) = (autostart::user_store(), std::env::current_exe()) else {
         return;
     };
     if let Err(e) = autostart::remove_if_ours(&key, &exe) {
@@ -7291,7 +7298,7 @@ enum Background {
     Hidden,
 }
 
-fn run_window(mut files: Vec<PathBuf>, hidden: bool) -> Result<()> {
+fn run_window(mut files: Vec<PathBuf>, mut to: Option<String>, hidden: bool) -> Result<()> {
     // The first frame, and the window's own background before it, are in
     // the theme settings.toml chooses, or the Windows app mode's. A small
     // file, read before the window is made, so a light Kiln never shows a
@@ -7413,7 +7420,7 @@ fn run_window(mut files: Vec<PathBuf>, hidden: bool) -> Result<()> {
             kiln,
             runner,
             inspector,
-            autostart: match RunKey::user() {
+            autostart: match autostart::user_store() {
                 Some(key) => Autostart::new(key, std::env::current_exe().ok()),
                 // Tests that start Kiln and want no start-up entry.
                 None => Autostart::new(autostart::MemoryRun::default(), None),
@@ -7490,8 +7497,14 @@ fn run_window(mut files: Vec<PathBuf>, hidden: bool) -> Result<()> {
     if !files.is_empty() {
         set_up(&mut |app| {
             let files = std::mem::take(&mut files);
-            app.arrive(&files);
-            app.add(files, false);
+            match to.take() {
+                // From Explorer's Convert to menu: converted once listed.
+                Some(to) => app.convert_arrived(to, files),
+                None => {
+                    app.arrive(&files);
+                    app.add(files, false);
+                }
+            }
         });
     }
     // What a crashed run left is offered from here on, over a window that
@@ -7891,6 +7904,7 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
             arrivals: ways_in::Arrivals::default(),
             drag_paths: vec![],
             queued: vec![],
+            queued_convert: vec![],
             last_add: None,
             own_drag: Rc::new(Cell::new(false)),
         },
@@ -7973,10 +7987,7 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
         undo: None,
         notices: toast::Issued::new(toast::seed()),
         balloon_notice: None,
-        notify_by: toast::channel(
-            toast::link_command().as_deref(),
-            std::env::current_exe().ok().as_deref(),
-        ),
+        notify_by: toast::channel_here(),
         uia: uia::Host::new(hwnd, wake.clone()),
         progress: a11y::ProgressGate::default(),
         a11y_built: None,

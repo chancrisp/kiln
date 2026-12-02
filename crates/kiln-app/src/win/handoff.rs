@@ -71,6 +71,11 @@ fn mutex_name() -> HSTRING {
 }
 /// Marks a WM_COPYDATA message as a list of files for Kiln: "KILN".
 pub const OPEN_FILES: usize = 0x4B49_4C4E;
+/// Marks a WM_COPYDATA message as a format and a list of files to convert
+/// to it, from Explorer's Convert to menu: "KILT". The data is the format's
+/// extension, then the files, as [`OPEN_FILES`] has them. A Kiln from
+/// before it answers such a message 0, as it does any it doesn't know.
+pub const CONVERT_FILES: usize = 0x4B49_4C54;
 /// Marks a WM_COPYDATA message as a notice's id for Kiln: "KILS".
 pub const SHOW_NOTICE: usize = 0x4B49_4C53;
 /// Marks a WM_COPYDATA message, with no data, as a newer Kiln from another
@@ -340,7 +345,8 @@ fn ask_quit(hwnd: HWND, how: Ask) -> Sent {
 }
 
 /// Whether this launch opens its window ([`Claim::First`]), handed its
-/// `files` to the Kiln already running ([`Claim::HandedOff`]), or found one
+/// `files` (with the format `to` they are to become, from Explorer's
+/// Convert to menu, as [`CONVERT_FILES`]) to the Kiln already running ([`Claim::HandedOff`]), or found one
 /// that wouldn't take them ([`Claim::Refused`]). A start in the background
 /// (`hidden`) with another Kiln running just ends: that Kiln is already
 /// there for the drag-wheel, and its window stays as it is. A mutex that
@@ -351,7 +357,7 @@ fn ask_quit(hwnd: HWND, how: Ask) -> Sent {
 /// mutex ([`QUIT_WAIT`]) and starts as the first. One that doesn't quit in
 /// time is handed to as any other, so it comes forward and the person
 /// sees it.
-pub fn claim(files: &[PathBuf], hidden: bool) -> Claim {
+pub fn claim(files: &[PathBuf], to: Option<&str>, hidden: bool) -> Claim {
     let me = std::env::current_exe().ok();
     let (mutex, existed) = make_mutex();
     let mut mine = FirstWindow::new(mutex);
@@ -400,7 +406,7 @@ pub fn claim(files: &[PathBuf], hidden: bool) -> Claim {
     if hidden {
         return Claim::HandedOff;
     }
-    let sent = hwnd.is_some_and(|h| send_retrying(|| send(h, files), RETRIES, RETRY_WAIT));
+    let sent = hwnd.is_some_and(|h| send_retrying(|| send(h, files, to), RETRIES, RETRY_WAIT));
     match decide(Found {
         first: false,
         hidden,
@@ -449,11 +455,15 @@ fn send_retrying(mut attempt: impl FnMut() -> Sent, retries: usize, wait: Durati
     false
 }
 
-/// Bring `hwnd` forward and give it `files`.
-fn send(hwnd: HWND, files: &[PathBuf]) -> Sent {
-    let data = encode(files);
+/// Bring `hwnd` forward and give it `files`, to convert to `to` when it is
+/// given.
+fn send(hwnd: HWND, files: &[PathBuf], to: Option<&str>) -> Sent {
+    let (tag, data) = match to {
+        Some(to) => (CONVERT_FILES, encode_convert(to, files)),
+        None => (OPEN_FILES, encode(files)),
+    };
     let cds = COPYDATASTRUCT {
-        dwData: OPEN_FILES,
+        dwData: tag,
         cbData: (data.len() * 2) as u32,
         lpData: data.as_ptr() as *mut _,
     };
@@ -613,6 +623,40 @@ pub fn decode(data: &[u16]) -> Vec<PathBuf> {
         .filter(|s| !s.is_empty())
         .map(|s| PathBuf::from(OsString::from_wide(s)))
         .collect()
+}
+
+/// The data of a [`CONVERT_FILES`] message: the format `to`, then `files`,
+/// each ended by a NUL.
+pub fn encode_convert(to: &str, files: &[PathBuf]) -> Vec<u16> {
+    let mut data: Vec<u16> = to.encode_utf16().chain(Some(0)).collect();
+    data.extend(encode(files));
+    data
+}
+
+/// The format and the files in the data of a [`CONVERT_FILES`] message.
+/// `None` where it names no format ([`crate::autostart::target_ext`]).
+pub fn decode_convert(data: &[u16]) -> Option<(String, Vec<PathBuf>)> {
+    let end = data.iter().position(|&c| c == 0)?;
+    let to = crate::autostart::target_ext(&String::from_utf16(&data[..end]).ok()?)?;
+    Some((to, decode(&data[end + 1..])))
+}
+
+/// Read a WM_COPYDATA message carrying files to convert from another Kiln.
+/// `None` if it isn't one, or names no format.
+///
+/// # Safety
+/// `lparam` must be the LPARAM of a WM_COPYDATA message being handled.
+pub unsafe fn received_convert(lparam: LPARAM) -> Option<(String, Vec<PathBuf>)> {
+    // SAFETY: the caller's promise: `lparam` is a WM_COPYDATA's, so it is
+    // null or a COPYDATASTRUCT that lasts for the message.
+    let cds = super::system::lparam_ref::<COPYDATASTRUCT>(lparam)?;
+    if cds.dwData != CONVERT_FILES || cds.lpData.is_null() || cds.cbData % 2 != 0 {
+        return None;
+    }
+    // SAFETY: not null, and the sender promises `cbData` bytes at `lpData`
+    // for the length of the message.
+    let data = units_at(cds.lpData as *const u8, cds.cbData as usize);
+    decode_convert(&data)
 }
 
 /// Read a WM_COPYDATA message from another Kiln. `None` if it isn't one.
@@ -1330,5 +1374,63 @@ mod tests {
     fn stray_separators_are_ignored() {
         let data: Vec<u16> = "\0a\0\0b".encode_utf16().collect();
         assert_eq!(decode(&data), [PathBuf::from("a"), PathBuf::from("b")]);
+    }
+    #[test]
+    fn files_to_convert_survive_the_trip_with_their_format() {
+        let files = [
+            PathBuf::from(r"C:\photos\cone 6.png"),
+            PathBuf::from(r"\server\share\clip ünïcode.mp4"),
+        ];
+        let data = encode_convert("jpg", &files);
+        assert_eq!(
+            decode_convert(&data),
+            Some(("jpg".to_owned(), files.to_vec()))
+        );
+        // As a misaligned message is read, too.
+        let bytes: Vec<u8> = data.iter().flat_map(|u| u.to_le_bytes()).collect();
+        let mut shifted = vec![0u8];
+        shifted.extend_from_slice(&bytes);
+        // SAFETY: the slice holds `bytes.len()` bytes after the first.
+        let got = unsafe { units_at(shifted[1..].as_ptr(), bytes.len()) };
+        assert_eq!(
+            decode_convert(&got),
+            Some(("jpg".to_owned(), files.to_vec()))
+        );
+        // No files is still a format.
+        assert_eq!(
+            decode_convert(&encode_convert("png", &[])),
+            Some(("png".to_owned(), vec![]))
+        );
+    }
+
+    #[test]
+    fn a_convert_message_that_names_no_format_is_not_read() {
+        let files = [PathBuf::from("a.png")];
+        for to in ["", "j/pg", "a b", "."] {
+            assert_eq!(decode_convert(&encode_convert(to, &files)), None, "{to:?}");
+        }
+        // No NUL at all, and nothing at all.
+        let bare: Vec<u16> = "jpg".encode_utf16().collect();
+        assert_eq!(decode_convert(&bare), None);
+        assert_eq!(decode_convert(&[]), None);
+    }
+
+    #[test]
+    fn the_tags_differ_so_an_old_message_still_means_open() {
+        let tags = [
+            OPEN_FILES,
+            CONVERT_FILES,
+            SHOW_NOTICE,
+            QUIT_FOR_NEWER,
+            QUERY_VERSION,
+        ];
+        for (i, a) in tags.iter().enumerate() {
+            for b in &tags[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // A plain list of files has no format in it, and is read as ever.
+        let files = [PathBuf::from("a"), PathBuf::from("b")];
+        assert_eq!(decode(&encode(&files)), files);
     }
 }

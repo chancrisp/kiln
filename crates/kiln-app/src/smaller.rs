@@ -39,9 +39,12 @@ impl Shrink {
     pub fn presets(self) -> [Preset; 3] {
         let p = |bytes, label, note| Preset { bytes, label, note };
         match self {
+            // 18 MB: email's 25 MB counts the encoded message, which is
+            // about a third larger than the file, and Discord's free limit
+            // is 20 MB (August 2026).
             Shrink::Video => [
-                p(10_000_000, "10 MB", Some("Fits email")),
-                p(25_000_000, "25 MB", Some("Fits most chat apps")),
+                p(10_000_000, "10 MB", None),
+                p(18_000_000, "18 MB", Some("Fits email and Discord")),
                 p(50_000_000, "50 MB", None),
             ],
             Shrink::Photo => [
@@ -1364,12 +1367,12 @@ mod tests {
     #[test]
     fn presets_per_kind_follow_the_spec() {
         let labels = |s: Shrink| s.presets().map(|p| p.label);
-        assert_eq!(labels(Shrink::Video), ["10 MB", "25 MB", "50 MB"]);
+        assert_eq!(labels(Shrink::Video), ["10 MB", "18 MB", "50 MB"]);
         assert_eq!(labels(Shrink::Photo), ["500 KB", "1 MB", "2 MB"]);
         assert_eq!(labels(Shrink::Pdf), ["1 MB", "5 MB", "10 MB"]);
         assert_eq!(
             Shrink::Video.presets().map(|p| p.note),
-            [Some("Fits email"), Some("Fits most chat apps"), None]
+            [None, Some("Fits email and Discord"), None]
         );
         for ext in ["mp4", "mov", "m4v", "mkv"] {
             assert_eq!(Shrink::of(ext), Some(Shrink::Video));
@@ -1387,27 +1390,27 @@ mod tests {
     fn the_second_preset_is_picked_at_first() {
         let d = video(60_000_000);
         assert_eq!(d.radios.selected, Some(1));
-        assert_eq!(d.max_bytes(), Some(25_000_000));
+        assert_eq!(d.max_bytes(), Some(18_000_000));
         assert_eq!(d.disabled, [false, false, false]);
         let t = ToolDialog::Smaller(d);
-        assert_eq!(t.labels(), ["10 MB", "25 MB", "50 MB", "Custom"]);
-        assert_eq!(t.tail(0), Some("Fits email"));
-        assert_eq!(t.tail(1), Some("Fits most chat apps"));
+        assert_eq!(t.labels(), ["10 MB", "18 MB", "50 MB", "Custom"]);
+        assert_eq!(t.tail(0), None);
+        assert_eq!(t.tail(1), Some("Fits email and Discord"));
         assert_eq!(t.tail(2), None);
     }
 
     #[test]
     fn presets_at_or_above_the_files_size_are_disabled_and_say_already_smaller() {
-        // A 20 MB video: 25 and 50 MB would do nothing.
-        let d = video(20_000_000);
+        // A 15 MB video: 18 and 50 MB would do nothing.
+        let d = video(15_000_000);
         assert_eq!(d.disabled, [false, true, true]);
         assert_eq!(d.radios.selected, Some(0));
         let t = ToolDialog::Smaller(d);
-        assert_eq!(t.tail(0), Some("Fits email"));
+        assert_eq!(t.tail(0), None);
         assert_eq!(t.tail(1), Some(ALREADY));
         assert_eq!(t.tail(2), Some(ALREADY));
         // Exactly the size is "already smaller" too.
-        let d = video(25_000_000);
+        let d = video(18_000_000);
         assert_eq!(d.disabled, [false, true, true]);
         // Under every preset, a video's are steps under its size (S-5).
         let d = video(4_000_000);
@@ -1420,7 +1423,7 @@ mod tests {
         assert_eq!(d.max_bytes(), None);
         assert!(!d.can_run());
         // A disabled preset can't be picked, by click or arrow.
-        let mut t = ToolDialog::Smaller(video(20_000_000));
+        let mut t = ToolDialog::Smaller(video(15_000_000));
         assert!(!t.pick(1));
         assert_eq!(t.radios().selected, Some(0));
         assert!(t.step(1));
@@ -1586,7 +1589,7 @@ mod tests {
         let t = d.tool_options().unwrap();
         assert_eq!(t.picture_lines, Some(720));
         assert_eq!(t.keep_sound, None);
-        assert_eq!(t.max_bytes, Some(25_000_000));
+        assert_eq!(t.max_bytes, Some(18_000_000));
         // A 640 × 480 video: 720p wouldn't help, so Keep.
         let small = SmallerDialog::new(vec![file("s.mp4", 31_000_000, Some((640, 480)))]).unwrap();
         assert_eq!(small.picture_labels(), ["Keep"]);

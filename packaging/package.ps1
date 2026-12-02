@@ -264,7 +264,7 @@ if ($Pack) {
 
     if (-not $SkipMsi) {
         $msi = Join-Path $dist "Kiln-$version-x64.msi"
-        wix build packaging\kiln.wxs packaging\open-with-types.wxs -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -arch x64 -d "Version=$numeric" -d "StageDir=$stageDir" @wixDefines -o $msi
+        wix build packaging\kiln.wxs packaging\open-with-types.wxs packaging\convert-menu.wxs -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -arch x64 -d "Version=$numeric" -d "StageDir=$stageDir" @wixDefines -o $msi
         if ($LASTEXITCODE -ne 0) { throw "wix build failed." }
         Write-Host "Wrote $msi"
     }

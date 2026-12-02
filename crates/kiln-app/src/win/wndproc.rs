@@ -259,6 +259,11 @@ pub(super) fn after(app: &mut App, sync: impl FnOnce(bool) -> SyncKind) {
         let paths = std::mem::take(&mut app.incoming.queued);
         app.add(paths, false);
     }
+    if !app.incoming.queued_convert.is_empty() && !app.adds_wait() {
+        for (to, paths) in std::mem::take(&mut app.incoming.queued_convert) {
+            app.convert_arrived(to, paths);
+        }
+    }
     // Walks that held their rows back under a panel or dialog go on.
     app.resume_walks();
     // Whatever the message moved (the scroll, the size, the selection,
@@ -491,6 +496,13 @@ pub(super) fn handle(app: &mut App, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             // SAFETY: this is a WM_COPYDATA's lparam, read for the message.
             if let Some(id) = unsafe { handoff::received_notice(lparam) } {
                 return Some(LRESULT(isize::from(app.open_notice(id))));
+            }
+            // Files and a format, from Explorer's Convert to menu: listed,
+            // then converted at once.
+            if let Some((to, files)) = unsafe { handoff::received_convert(lparam) } {
+                app.open_window();
+                app.convert_arrived(to, files);
+                return Some(LRESULT(1));
             }
             let files = unsafe { handoff::received(lparam) }?;
             // Even with no files, a second launch opens a hidden Kiln.

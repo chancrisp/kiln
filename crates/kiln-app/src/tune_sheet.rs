@@ -89,7 +89,7 @@ const RATES: [u32; 4] = [48_000, 44_100, 32_000, 22_050];
 /// Windows' AAC encoder takes only these.
 const AAC_RATES: [u32; 2] = [48_000, 44_100];
 /// What Fit under steps through, in bytes (decimal MB, as the app counts).
-const FIT_SIZES: [u64; 15] = [
+const FIT_SIZES: [u64; 16] = [
     500_000,
     1_000_000,
     2_000_000,
@@ -99,6 +99,7 @@ const FIT_SIZES: [u64; 15] = [
     8_000_000,
     10_000_000,
     15_000_000,
+    18_000_000,
     20_000_000,
     25_000_000,
     50_000_000,
@@ -788,7 +789,7 @@ const VIDEO_LINES: [u32; 6] = [2160, 1440, 1080, 720, 480, 360];
 const VIDEO_FPS: [u32; 3] = [60, 30, 24];
 /// What Fit under steps through for video, in bytes (decimal, as the app
 /// counts).
-const VIDEO_FIT_SIZES: [u64; 17] = [
+const VIDEO_FIT_SIZES: [u64; 18] = [
     1_000_000,
     2_000_000,
     3_000_000,
@@ -797,6 +798,7 @@ const VIDEO_FIT_SIZES: [u64; 17] = [
     8_000_000,
     10_000_000,
     15_000_000,
+    18_000_000,
     20_000_000,
     25_000_000,
     50_000_000,

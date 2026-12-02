@@ -45,6 +45,19 @@ pub fn channel(link_command: Option<&str>, exe: Option<&Path>) -> Channel {
     }
 }
 
+/// [`channel`] for this Kiln. Packaged (the Store's), Windows has the
+/// package's own AppUserModelID and registers the `kiln:` link from the
+/// manifest, so it shows toasts.
+pub fn channel_here() -> Channel {
+    if crate::packaged::is_packaged() {
+        return Channel::Toast;
+    }
+    channel(
+        link_command().as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    )
+}
+
 /// What a notification says, and whether it has Show in folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
@@ -240,7 +253,13 @@ pub fn show(xml: &str) -> windows::core::Result<()> {
     let toast = ToastNotification::CreateToastNotification(&doc)?;
     toast.SetTag(&HSTRING::from("kiln"))?;
     toast.SetGroup(&HSTRING::from("kiln"))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
+    // Packaged, the toast is the package's own, under its identity.
+    let notifier = if crate::packaged::is_packaged() {
+        ToastNotificationManager::CreateToastNotifier()?
+    } else {
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?
+    };
+    notifier.Show(&toast)
 }
 
 /// Take Kiln's toasts out of the notification centre as Kiln quits: their
@@ -250,7 +269,11 @@ pub fn forget() {
     use windows::core::HSTRING;
     use windows::UI::Notifications::ToastNotificationManager;
     if let Ok(history) = ToastNotificationManager::History() {
-        let _ = history.ClearWithId(&HSTRING::from(AUMID));
+        let _ = if crate::packaged::is_packaged() {
+            history.Clear()
+        } else {
+            history.ClearWithId(&HSTRING::from(AUMID))
+        };
     }
 }
 

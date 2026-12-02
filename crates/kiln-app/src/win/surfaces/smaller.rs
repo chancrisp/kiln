@@ -1030,7 +1030,7 @@ mod tests {
             Action::Tool(Tool::Smaller, kiln_core::Kind::Video)
         );
         assert_eq!(s.paths, [PathBuf::from("C:\\v\\clip.mp4")]);
-        assert_eq!(s.tool.max_bytes, Some(25_000_000));
+        assert_eq!(s.tool.max_bytes, Some(18_000_000));
         assert_eq!(s.tool.picture_lines, Some(720));
         assert_eq!(s.via, Via::Window);
     }
@@ -1069,8 +1069,8 @@ mod tests {
 
     #[test]
     fn arrows_pick_and_skip_presets_that_would_do_nothing() {
-        // 20 MB: 25 and 50 MB are disabled.
-        let mut t = video(20_000_000);
+        // 15 MB: 18 and 50 MB are disabled.
+        let mut t = video(15_000_000);
         key(&mut t, VK_TAB);
         key(&mut t, VK_TAB);
         assert_eq!(t.focus(), Stop::Radios);
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn a_click_on_a_disabled_preset_does_nothing_and_the_accent_waits_without_a_size() {
-        let mut t = video(20_000_000);
+        let mut t = video(15_000_000);
         let l = with(SIZE, |cx| t.layout(cx)).0;
         click(&mut t, l.radios[2].row);
         assert_eq!(t.model().radios().selected, Some(0));

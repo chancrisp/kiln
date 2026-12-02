@@ -23,7 +23,7 @@ LibreOffice  https://www.libreoffice.org  MPL 2.0 (optional)
 Calibre  https://calibre-ebook.com  GPL 3 (optional, for MOBI and AZW3)
 
 ------------------------------------------------------------------------
-Rust crates built into kiln-app.exe, kiln.exe and lame_enc.dll
+Rust crates built into kiln-app.exe, kiln.exe, lame_enc.dll and kiln_shell.dll
 ------------------------------------------------------------------------
 Each crate's name, version and license. The full text of every license,
 with each crate's copyright notice where the crate ships one, follows

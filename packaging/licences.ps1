@@ -4,7 +4,7 @@
   Write THIRD_PARTY_LICENSES from Cargo.lock with cargo-about.
 
 .DESCRIPTION
-  Lists every crate built into kiln-app.exe, kiln.exe and lame_enc.dll with
+  Lists every crate built into kiln-app.exe, kiln.exe, lame_enc.dll and kiln_shell.dll with
   its licence, then the full text of every licence, with each crate's
   copyright notice where the crate ships one. about.toml says which licences
   are accepted and about.hbs how the file reads. cargo-about uses only what

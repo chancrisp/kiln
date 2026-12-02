@@ -311,6 +311,30 @@ jobs:
         shell: pwsh
         run: ./packaging/package.ps1 -Sums
 
+      # The Microsoft Store's package, from the signed staged files. The
+      # Store signs it itself, so it isn't signed here, and it isn't in the
+      # release or in SHA256SUMS.txt: with the Store's identity Windows
+      # won't install it from GitHub. The identity is the three repository
+      # variables from Partner Center's Product identity page; without them
+      # the package has a local test identity.
+      - name: Build the MSIX
+        shell: pwsh
+        env:
+          MSIX_NAME: ${{ vars.KILN_MSIX_NAME }}
+          MSIX_PUBLISHER: ${{ vars.KILN_MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.KILN_MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $o = @{}
+          if ($env:MSIX_NAME -and $env:MSIX_PUBLISHER -and $env:MSIX_PUBLISHER_DISPLAY_NAME) {
+            $o = @{ IdentityName = $env:MSIX_NAME; Publisher = $env:MSIX_PUBLISHER; PublisherDisplayName = $env:MSIX_PUBLISHER_DISPLAY_NAME }
+          }
+          ./packaging/msix.ps1 @o
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kiln-msix
+          path: dist/*.msix
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kiln-packages

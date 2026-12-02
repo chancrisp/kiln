@@ -7,7 +7,9 @@
   The shortcut carries Kiln's AppUserModelID, so Windows shows Kiln's
   notifications, and the kiln: link their buttons open is registered.
   It also offers Kiln in Explorer's Open with, for every account on the PC,
-  and adds a Send to shortcut for the installing account. Nothing claims a
+  and a Convert to submenu in the right-click menu of each file type it
+  converts from (convert-menu.wxs), also for every account, and adds a
+  Send to shortcut for the installing account. Nothing claims a
   file type: no extension's default value is touched.
   The UpgradeCode never changes: it is how newer versions find and
   replace older ones.
@@ -111,7 +113,8 @@
         Open with. The file types that list Kiln.Convert under
         OpenWithProgids are in open-with-types.wxs (OpenWithTypes).
         MultiSelectModel stays unset, so Explorer starts one Kiln per file
-        and the running window gathers them.
+        and the running window gathers them. The Convert to menu
+        (convert-menu.wxs) does the same.
       -->
       <Component Id="OpenWith">
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\kiln-app.exe"
@@ -244,6 +247,7 @@
     <Feature Id="Main">
       <ComponentGroupRef Id="KilnFiles" />
       <ComponentGroupRef Id="OpenWithTypes" />
+      <ComponentGroupRef Id="ConvertMenu" />
 <?ifndef NoFfmpeg?>
       <ComponentGroupRef Id="FfmpegFiles" />
       <ComponentGroupRef Id="FfmpegProgram" />

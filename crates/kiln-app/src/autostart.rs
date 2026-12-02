@@ -25,6 +25,21 @@ pub const BACKGROUND: &str = "--background";
 /// Run value, if it is its own, and ends, with no window.
 pub const FORGET_STARTUP: &str = "--forget-startup";
 
+/// The command-line flag Explorer's Convert to menu starts Kiln with, in
+/// one argument with its format: `--to=jpg`. The files follow as any
+/// launch's do, and are converted to that format at once. One argument,
+/// so a format is never mistaken for a file.
+pub const TO: &str = "--to=";
+
+/// The format `value` (what follows `--to=`) names, as an extension in
+/// lower case, or `None` where it isn't one: empty, too long, or with
+/// anything but letters and digits. A leading dot is let go.
+pub fn target_ext(value: &str) -> Option<String> {
+    let ext = value.strip_prefix('.').unwrap_or(value);
+    let ok = !ext.is_empty() && ext.len() <= 12 && ext.bytes().all(|b| b.is_ascii_alphanumeric());
+    ok.then(|| ext.to_ascii_lowercase())
+}
+
 /// The value's name under the Run key.
 pub const VALUE: &str = "Kiln";
 
@@ -84,6 +99,12 @@ pub struct Launch {
     /// button starts Kiln with. A link is never a file, and a launch with
     /// one is a link's only: every other argument is ignored.
     pub link: Option<String>,
+    /// The format [`TO`] gave, in lower case: the files are converted to
+    /// it as soon as they are listed. `None` for a launch without the
+    /// flag or with one that names no format; its files then open as any
+    /// launch's do. Whether Kiln can make the format is for the window to
+    /// say.
+    pub to: Option<String>,
 }
 
 /// Whether a command-line argument is a `kiln:` link rather than a file:
@@ -109,6 +130,10 @@ impl Launch {
             match a.to_str() {
                 Some(BACKGROUND) => launch.background = true,
                 Some(FORGET_STARTUP) => launch.forget_startup = true,
+                Some(s) if s.starts_with(TO) => {
+                    // The last good one counts; a bad one is no format.
+                    launch.to = target_ext(&s[TO.len()..]).or(launch.to.take());
+                }
                 Some(s) if s.starts_with("--") => {}
                 _ if is_link(&a) => {
                     if launch.link.is_none() {
@@ -142,6 +167,31 @@ pub trait RunStore: Send + Sync {
     fn write(&self, data: &str) -> io::Result<()>;
     /// Remove the value. No value there is not an error.
     fn delete(&self) -> io::Result<()>;
+}
+
+impl RunStore for Box<dyn RunStore> {
+    fn read(&self) -> io::Result<Option<String>> {
+        (**self).read()
+    }
+    fn write(&self, data: &str) -> io::Result<()> {
+        (**self).write(data)
+    }
+    fn delete(&self) -> io::Result<()> {
+        (**self).delete()
+    }
+}
+
+/// Where this Kiln's start-up entry is kept: the manifest's start-up task
+/// when it runs from its MSIX package (which can't use the Run key,
+/// [`crate::packaged`]), otherwise the Run key. `None` for no entry at all
+/// ([`RunKey::user`]).
+#[cfg(windows)]
+pub fn user_store() -> Option<Box<dyn RunStore>> {
+    if crate::packaged::is_packaged() {
+        let exe = std::env::current_exe().ok()?;
+        return Some(Box::new(crate::packaged::StartupTaskStore::new(exe)));
+    }
+    RunKey::user().map(|key| Box::new(key) as Box<dyn RunStore>)
 }
 
 /// Point the Run value at `exe`, unless it already does just so. True
@@ -820,6 +870,55 @@ mod tests {
         assert!(!is_link(OsStr::new("kiln.jpg")));
         assert!(!is_link(OsStr::new("kil")));
         assert!(!is_link(OsStr::new("")));
+    }
+
+    #[test]
+    fn to_names_the_format_the_files_become() {
+        let l = Launch::parse(args(&["--to=jpg", r"C:\a.png", r"D:\b c.png"]));
+        assert_eq!(l.to.as_deref(), Some("jpg"));
+        assert_eq!(
+            l.files,
+            [PathBuf::from(r"C:\a.png"), PathBuf::from(r"D:\b c.png")]
+        );
+        assert!(!l.hidden());
+        // The format is never a file, wherever it stands; case and a dot
+        // are let go.
+        let l = Launch::parse(args(&[r"C:\a.png", "--to=.WebP"]));
+        assert_eq!(l.to.as_deref(), Some("webp"));
+        assert_eq!(l.files, [PathBuf::from(r"C:\a.png")]);
+        // No flag, no format.
+        assert_eq!(Launch::parse(args(&[r"C:\a.png"])).to, None);
+    }
+
+    #[test]
+    fn a_format_that_is_not_one_is_ignored_and_the_files_open_as_ever() {
+        for bad in [
+            "--to=",
+            "--to=.",
+            "--to=j/pg",
+            "--to=a b",
+            "--to=....",
+            "--to=averyveryverylongformat",
+            "--to=j\u{e9}pg",
+        ] {
+            let l = Launch::parse(args(&[bad, r"C:\a.png"]));
+            assert_eq!(l.to, None, "{bad}");
+            assert_eq!(l.files, [PathBuf::from(r"C:\a.png")], "{bad}");
+        }
+        // A bare `--to` carries no format, and is no file either.
+        let l = Launch::parse(args(&["--to", r"C:\a.png"]));
+        assert_eq!(l.to, None);
+        assert_eq!(l.files, [PathBuf::from(r"C:\a.png")]);
+        // A bad one after a good one leaves the good one.
+        let l = Launch::parse(args(&["--to=png", "--to=!", r"C:\a.png"]));
+        assert_eq!(l.to.as_deref(), Some("png"));
+    }
+
+    #[test]
+    fn a_link_launch_drops_the_format_too() {
+        let l = Launch::parse(args(&["--to=jpg", "kiln:show?n=1", r"C:\a.png"]));
+        assert_eq!(l.to, None);
+        assert!(l.files.is_empty());
     }
 
     #[test]

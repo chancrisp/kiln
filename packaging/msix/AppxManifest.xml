@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Kiln's MSIX manifest, for the Microsoft Store. packaging/msix.ps1 fills in
+  the {{...}} values and copies it, with the programs and the logos it
+  makes from crates/kiln-app/assets/kiln-256.png, into the package.
+
+  What the MSI registers, and what stands in for it here:
+    Open with   the file types below, the same as open-with-types.wxs (a
+                test keeps them in step); none is made Kiln's default
+    kiln: link  the kiln protocol, which a notification's buttons open
+    PATH        the kiln alias, for kiln.exe
+    start-up    the KilnStartup task (HKCU Run writes are virtualised)
+    Send to     none: a package can't add a Send to shortcut
+    Convert to  Windows 11's right-click menu, from kiln_shell.dll (the
+                kiln-shell crate), which msix.ps1 builds and adds; the MSI
+                has the classic menu in convert-menu.wxs instead. The menu
+                is registered for every file (Type="*", as PowerToys does)
+                and the DLL hides it when no selected file has a format,
+                so a mixed selection's formats are the DLL's to work out.
+                The class runs in a surrogate (dllhost), not in Explorer.
+                The id below is kiln_shell's CLSID_CONVERT_TO; a test keeps
+                them in step.
+-->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+         xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+         xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap3 uap5 desktop desktop4 desktop5 com rescap">
+  <Identity Name="{{IDENTITY_NAME}}"
+            Publisher="{{PUBLISHER}}"
+            Version="{{VERSION}}"
+            ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Kiln</DisplayName>
+    <PublisherDisplayName>{{PUBLISHER_DISPLAY_NAME}}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="Kiln" Executable="kiln-app.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Kiln"
+                          Description="Convert files on this PC"
+                          BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="kiln">
+            <uap:DisplayName>Kiln</uap:DisplayName>
+            <uap:SupportedFileTypes>
+                <uap:FileType>.3gp</uap:FileType>
+                <uap:FileType>.aac</uap:FileType>
+                <uap:FileType>.ac3</uap:FileType>
+                <uap:FileType>.adoc</uap:FileType>
+                <uap:FileType>.aif</uap:FileType>
+                <uap:FileType>.aiff</uap:FileType>
+                <uap:FileType>.apng</uap:FileType>
+                <uap:FileType>.arw</uap:FileType>
+                <uap:FileType>.asciidoc</uap:FileType>
+                <uap:FileType>.ass</uap:FileType>
+                <uap:FileType>.avi</uap:FileType>
+                <uap:FileType>.avif</uap:FileType>
+                <uap:FileType>.azw</uap:FileType>
+                <uap:FileType>.azw3</uap:FileType>
+                <uap:FileType>.bmp</uap:FileType>
+                <uap:FileType>.cr2</uap:FileType>
+                <uap:FileType>.cr3</uap:FileType>
+                <uap:FileType>.csv</uap:FileType>
+                <uap:FileType>.dbk</uap:FileType>
+                <uap:FileType>.dng</uap:FileType>
+                <uap:FileType>.doc</uap:FileType>
+                <uap:FileType>.docbook</uap:FileType>
+                <uap:FileType>.docx</uap:FileType>
+                <uap:FileType>.epub</uap:FileType>
+                <uap:FileType>.fb2</uap:FileType>
+                <uap:FileType>.flac</uap:FileType>
+                <uap:FileType>.flv</uap:FileType>
+                <uap:FileType>.gif</uap:FileType>
+                <uap:FileType>.heic</uap:FileType>
+                <uap:FileType>.heif</uap:FileType>
+                <uap:FileType>.hif</uap:FileType>
+                <uap:FileType>.htm</uap:FileType>
+                <uap:FileType>.html</uap:FileType>
+                <uap:FileType>.ico</uap:FileType>
+                <uap:FileType>.ipynb</uap:FileType>
+                <uap:FileType>.jfif</uap:FileType>
+                <uap:FileType>.jpeg</uap:FileType>
+                <uap:FileType>.jpg</uap:FileType>
+                <uap:FileType>.jxl</uap:FileType>
+                <uap:FileType>.key</uap:FileType>
+                <uap:FileType>.m2ts</uap:FileType>
+                <uap:FileType>.m4a</uap:FileType>
+                <uap:FileType>.m4v</uap:FileType>
+                <uap:FileType>.markdown</uap:FileType>
+                <uap:FileType>.md</uap:FileType>
+                <uap:FileType>.mediawiki</uap:FileType>
+                <uap:FileType>.mkv</uap:FileType>
+                <uap:FileType>.mobi</uap:FileType>
+                <uap:FileType>.mov</uap:FileType>
+                <uap:FileType>.mp3</uap:FileType>
+                <uap:FileType>.mp4</uap:FileType>
+                <uap:FileType>.mpeg</uap:FileType>
+                <uap:FileType>.mpg</uap:FileType>
+                <uap:FileType>.mts</uap:FileType>
+                <uap:FileType>.nef</uap:FileType>
+                <uap:FileType>.nrw</uap:FileType>
+                <uap:FileType>.numbers</uap:FileType>
+                <uap:FileType>.odp</uap:FileType>
+                <uap:FileType>.ods</uap:FileType>
+                <uap:FileType>.odt</uap:FileType>
+                <uap:FileType>.oga</uap:FileType>
+                <uap:FileType>.ogg</uap:FileType>
+                <uap:FileType>.ogv</uap:FileType>
+                <uap:FileType>.opus</uap:FileType>
+                <uap:FileType>.orf</uap:FileType>
+                <uap:FileType>.org</uap:FileType>
+                <uap:FileType>.pages</uap:FileType>
+                <uap:FileType>.pam</uap:FileType>
+                <uap:FileType>.pbm</uap:FileType>
+                <uap:FileType>.pdf</uap:FileType>
+                <uap:FileType>.pef</uap:FileType>
+                <uap:FileType>.pgm</uap:FileType>
+                <uap:FileType>.png</uap:FileType>
+                <uap:FileType>.pnm</uap:FileType>
+                <uap:FileType>.ppm</uap:FileType>
+                <uap:FileType>.ppt</uap:FileType>
+                <uap:FileType>.pptx</uap:FileType>
+                <uap:FileType>.pub</uap:FileType>
+                <uap:FileType>.qoi</uap:FileType>
+                <uap:FileType>.raf</uap:FileType>
+                <uap:FileType>.rst</uap:FileType>
+                <uap:FileType>.rtf</uap:FileType>
+                <uap:FileType>.rw2</uap:FileType>
+                <uap:FileType>.sr2</uap:FileType>
+                <uap:FileType>.srf</uap:FileType>
+                <uap:FileType>.srt</uap:FileType>
+                <uap:FileType>.srw</uap:FileType>
+                <uap:FileType>.ssa</uap:FileType>
+                <uap:FileType>.svg</uap:FileType>
+                <uap:FileType>.tex</uap:FileType>
+                <uap:FileType>.text</uap:FileType>
+                <uap:FileType>.textile</uap:FileType>
+                <uap:FileType>.tga</uap:FileType>
+                <uap:FileType>.tif</uap:FileType>
+                <uap:FileType>.tiff</uap:FileType>
+                <uap:FileType>.txt</uap:FileType>
+                <uap:FileType>.typ</uap:FileType>
+                <uap:FileType>.vob</uap:FileType>
+                <uap:FileType>.vsd</uap:FileType>
+                <uap:FileType>.vsdx</uap:FileType>
+                <uap:FileType>.vtt</uap:FileType>
+                <uap:FileType>.wav</uap:FileType>
+                <uap:FileType>.webm</uap:FileType>
+                <uap:FileType>.webp</uap:FileType>
+                <uap:FileType>.wiki</uap:FileType>
+                <uap:FileType>.wma</uap:FileType>
+                <uap:FileType>.wmv</uap:FileType>
+                <uap:FileType>.wpd</uap:FileType>
+                <uap:FileType>.wv</uap:FileType>
+                <uap:FileType>.xls</uap:FileType>
+                <uap:FileType>.xlsx</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="kiln">
+            <uap:DisplayName>Kiln</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+        <uap5:Extension Category="windows.startupTask" Executable="kiln-app.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="KilnStartup" Enabled="false" DisplayName="Kiln" />
+        </uap5:Extension>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="kiln.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="kiln.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="KilnConvert" Clsid="47A08E5C-4891-4029-8C76-E6739679A05E" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="Kiln">
+              <com:Class Id="47A08E5C-4891-4029-8C76-E6739679A05E" Path="kiln_shell.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

@@ -22,6 +22,10 @@ pub(super) struct Incoming {
     /// Files dropped or sent from Explorer while a panel or dialog was up,
     /// added once the list is in view again.
     pub(super) queued: Vec<PathBuf>,
+    /// Files that came to be converted (`App::convert_arrived`) while a
+    /// panel or dialog was up, each with its format, added and started
+    /// once the list is in view again.
+    pub(super) queued_convert: Vec<(String, Vec<PathBuf>)>,
     /// The folder files were last added from in this run, where Add files
     /// opens.
     pub(super) last_add: Option<PathBuf>,
@@ -426,6 +430,56 @@ impl App {
         } else {
             self.add(paths, false);
         }
+    }
+
+    /// `paths` came from Explorer's Convert to menu, to become `to`: they
+    /// are listed and then converted at once, as if the format had been
+    /// picked in the side pane for them. The window is shown, so the
+    /// progress is in view. A format Kiln doesn't have lists them as any
+    /// arrival does and converts nothing.
+    pub(super) fn convert_arrived(&mut self, to: String, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.kiln.registry().format(&to).is_none() {
+            self.arrive(&paths);
+            self.add_when_live(paths);
+            return;
+        }
+        if self.adds_wait() {
+            self.incoming.queued_convert.push((to, paths));
+            return;
+        }
+        // A file named twice, or one already becoming it, isn't started
+        // again: each file converts once however many launches carry it.
+        let mut seen = HashSet::new();
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !self.is_becoming(p, &to) && seen.insert(p.clone()))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let action = Action::Convert(to);
+        self.arrive(&paths);
+        self.add(paths.clone(), false);
+        // Once the add is over: its folders walked, and a prompt, if one
+        // asked, answered. What isn't listed by then isn't started.
+        self.after_add_with(move |app, end| {
+            if !end.cancelled {
+                app.start(action, paths, None);
+            }
+        });
+    }
+
+    /// Whether the row of `path` is converting to `to` now.
+    fn is_becoming(&self, path: &Path, to: &str) -> bool {
+        self.files.index_of(path).is_some_and(|i| {
+            matches!(
+                &self.files.entries()[i].job,
+                JobState::Running { action: Action::Convert(e), .. } if e == to
+            )
+        })
     }
 
     pub(super) fn dropped(&mut self, ev: &DragEvent) {
