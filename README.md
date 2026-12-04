@@ -12,11 +12,6 @@ A file converter for Windows 10 and 11.
 
 </div>
 
-- HEIC to JPG
-- Make smaller
-- DOCX to PDF
-- Remove location data
-
 ## What is Kiln?
 
 Kiln turns one kind of file into another, and makes files smaller. Drop files
