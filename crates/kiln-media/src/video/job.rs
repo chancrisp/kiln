@@ -76,7 +76,8 @@ pub struct JobReport {
 ///
 /// Fit under never gives a file over its limit (R45): a pass that lands
 /// over is measured against the size model, and the job picks again with
-/// the model corrected, up to three passes, before it says `TooSmall`.
+/// the model corrected (two passes over give the encoder's own line, R45a),
+/// up to four passes, before it says `TooSmall`.
 ///
 /// `progress` gets values from 0 to 1 that never go backwards: the end of
 /// the last picture packet written over the length (or, when the length is
@@ -310,9 +311,36 @@ struct Job<'a> {
     /// After a pass landed over the limit: its size over the model's
     /// estimate, by which the model is corrected (R45).
     ratio: Option<f64>,
+    /// The bitrate passes that landed over the limit, as (kbps, bytes): two
+    /// give the encoder's own line, for an encoder whose size doesn't fall in
+    /// step with the bitrate (R45a).
+    overs: Vec<(f64, f64)>,
     tags: Tags,
     /// What was opened to decide, kept for the first pass.
     packets: Option<Reader>,
+}
+
+/// A straight line through two passes' (kbps, bytes) (R45a).
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    /// Bytes per kbps.
+    slope: f64,
+    kbps: f64,
+    bytes: f64,
+}
+
+impl Line {
+    fn bytes_at(&self, kbps: f64) -> f64 {
+        self.bytes - (self.kbps - kbps) * self.slope
+    }
+
+    /// The bitrate the line puts at `bytes`, below the last pass's; `None`
+    /// under the least Fit under writes.
+    fn kbps_for(&self, bytes: f64) -> Option<u32> {
+        let kbps = (self.kbps - (self.bytes - bytes) / self.slope).floor();
+        let kbps = kbps.min(self.kbps - 1.0);
+        (kbps >= tune::VIDEO_FLOOR_KBPS).then(|| kbps.min(u32::MAX as f64) as u32)
+    }
 }
 
 /// What one pass came to.
@@ -331,7 +359,7 @@ struct Done {
 
 /// Each Fit under pass's part of the progress bar (R51): a job done in one
 /// pass goes from 0.9 to 1.0.
-const SPANS: [(f64, f64); 3] = [(0.0, 0.9), (0.9, 0.97), (0.97, 0.99)];
+const SPANS: [(f64, f64); 4] = [(0.0, 0.9), (0.9, 0.97), (0.97, 0.99), (0.99, 0.995)];
 /// R45 aims the corrected model this far under the limit.
 const AIM: f64 = 0.97;
 
@@ -456,6 +484,7 @@ impl<'a> Job<'a> {
             fit,
             length,
             ratio: None,
+            overs: Vec::new(),
             tags,
             packets,
         })
@@ -492,6 +521,9 @@ impl<'a> Job<'a> {
                 return Err(self.too_small(size));
             };
             let ratio = size as f64 / estimate as f64;
+            if let VideoSetting::Kbps(k) = done.setting {
+                self.overs.push((f64::from(k), size as f64));
+            }
             self.ratio = Some(ratio);
             if pass + 1 == SPANS.len() {
                 return Err(self.too_small(self.floor_bytes(limit, done.honours)));
@@ -534,6 +566,9 @@ impl<'a> Job<'a> {
     /// The highest bitrate the corrected model puts at or under 97% of
     /// `limit`; `None` below the least Fit under writes.
     fn corrected_kbps(&self, limit: u64) -> Option<u32> {
+        if let Some(line) = self.line() {
+            return line.kbps_for(AIM * limit as f64);
+        }
         // The estimate is the sound's bytes plus the picture's, which grow
         // with the bitrate in step.
         let none = self.corrected(&VideoSetting::Kbps(0))?;
@@ -543,6 +578,23 @@ impl<'a> Job<'a> {
         }
         let kbps = ((AIM * limit as f64 - none) / per_kbps).floor();
         (kbps >= tune::VIDEO_FLOOR_KBPS).then(|| kbps.min(u32::MAX as f64) as u32)
+    }
+
+    /// The encoder's own line through the last two bitrate passes over the
+    /// limit (R45a), when the size fell as the bitrate did. The processor's
+    /// H.264 encoder on a detailed picture writes far more than the model
+    /// says, and less than in step as the bitrate drops, so the model scaled
+    /// by one ratio never gets under: the line does.
+    fn line(&self) -> Option<Line> {
+        let [.., (k0, s0), (k1, s1)] = self.overs[..] else {
+            return None;
+        };
+        let slope = (s0 - s1) / (k0 - k1);
+        (slope.is_finite() && slope > 0.0).then_some(Line {
+            slope,
+            kbps: k1,
+            bytes: s1,
+        })
     }
 
     /// The setting for the next pass under `limit` (R45): a bitrate, or for
@@ -565,9 +617,11 @@ impl<'a> Job<'a> {
         } else {
             VideoSetting::Kbps(tune::VIDEO_FLOOR_KBPS as u32)
         };
-        let bytes = self
-            .corrected(&floor)
-            .map_or(0, |b| (b / AIM).ceil() as u64);
+        let least = match self.line() {
+            Some(line) if honours != Some(false) => Some(line.bytes_at(tune::VIDEO_FLOOR_KBPS)),
+            _ => self.corrected(&floor),
+        };
+        let bytes = least.map_or(0, |b| (b / AIM).ceil() as u64);
         bytes.max(limit + 1)
     }
 
@@ -1470,6 +1524,28 @@ fn failing_write() -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// R45a, with what the processor's H.264 encoder wrote for an 8-second
+    /// detailed 1080p clip asked to fit 18 MB: 17,335 kbps gave 23.85 MB and
+    /// 12,655 kbps 20.76 MB, where the model said 17.46 and 12.78.
+    #[test]
+    fn the_line_through_two_passes_over_finds_a_bitrate_the_ratio_would_not() {
+        let line = Line {
+            slope: (23_851_512.0 - 20_761_908.0) / (17_335.0 - 12_655.0),
+            kbps: 12_655.0,
+            bytes: 20_761_908.0,
+        };
+        let aim = 0.97 * 18_000_000.0;
+        let kbps = line.kbps_for(aim).unwrap();
+        assert!((7_500..7_800).contains(&kbps), "{kbps}");
+        assert!((line.bytes_at(f64::from(kbps)) - aim).abs() < 1_000.0);
+        // 10 MB is under what the line gives at the least bitrate.
+        assert_eq!(line.kbps_for(0.97 * 10_000_000.0), None);
+        let least = line.bytes_at(tune::VIDEO_FLOOR_KBPS);
+        assert!((12_000_000.0..13_500_000.0).contains(&least), "{least}");
+        // Never a bitrate at or over the last pass's.
+        assert!(line.kbps_for(30_000_000.0).unwrap() < 12_655);
+    }
 
     #[test]
     fn a_part_a_killed_run_left_is_stepped_around_never_touched() {
