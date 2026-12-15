@@ -758,6 +758,9 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
         self.shared()?;
         Ok(match id {
+            // Process-scoped UIA clients use this to find the window.
+            // The HWND provider alone can leave the process id at zero.
+            UIA_ProcessIdPropertyId => var_i4(std::process::id() as i32),
             UIA_AutomationIdPropertyId => var_str("Kiln"),
             _ => VARIANT::default(),
         })
@@ -926,6 +929,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         self.with(|snap, n, _| {
             let s = n.states;
             Ok(match id {
+                UIA_ProcessIdPropertyId => var_i4(std::process::id() as i32),
                 UIA_NamePropertyId => var_str(&n.name),
                 UIA_ControlTypePropertyId => var_i4(control_type(n.role).0),
                 UIA_LocalizedControlTypePropertyId if localized_type(n).is_some() => {
@@ -1507,6 +1511,27 @@ mod tests {
                 (advanced, Change::Expanded(false, true)),
             ]
         );
+    }
+
+    #[test]
+    fn the_window_and_its_controls_identify_the_kiln_process() {
+        let mut root = Node::new(Id::Root, Role::Window, "Kiln", Rect::default());
+        root.children.push(Node::new(
+            Id::AddFiles,
+            Role::Button,
+            "Add files",
+            Rect::default(),
+        ));
+        let mut host = Host::with_post(HWND::default(), |_| true);
+        host.update(root, 1.0, true, false);
+        let button: IRawElementProviderSimple =
+            Element::new(Arc::downgrade(&host.shared), Id::AddFiles.key()).into();
+        for provider in [host.root(), button] {
+            assert_eq!(
+                unsafe { provider.GetPropertyValue(UIA_ProcessIdPropertyId) }.unwrap(),
+                var_i4(std::process::id() as i32)
+            );
+        }
     }
 
     /// The Details log through the interfaces a screen reader calls: its
