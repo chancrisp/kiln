@@ -4,6 +4,10 @@
 //! a canvas far larger than its bytes. Each fails its own job and
 //! the process lives. Files that only look like them still convert.
 
+// This target only needs the self-referencing form. pdf_forms also uses text.
+#[allow(dead_code)]
+#[path = "pdfs/forms.rs"]
+mod forms;
 #[path = "../../../tests/support/mod.rs"]
 mod support;
 
@@ -11,14 +15,13 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use kiln_core::{inspect, CancelToken, Error, Facts, Kiln, Limit, Options, PdfFacts};
-use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use forms::{chain_pdf, one_page, Ending};
+use kiln_core::{inspect, CancelToken, Error, Kiln, Limit, Options};
+use lopdf::{dictionary, Dictionary, Document, ObjectId, Stream};
 use support::{convert_doc, files_in, fixture, kiln_does, on_parser, stage};
 
-const SELF_REFERENCE: &str = "This PDF's pages refer to themselves, so Kiln can't read its text.";
 const SVG_TOO_DEEP: &str = "This SVG is nested too deeply to draw.";
 const SVG_TOO_HEAVY: &str = "This SVG's effects are too heavy to draw.";
 
@@ -60,285 +63,6 @@ unsafe impl GlobalAlloc for Watching {
 
 #[global_allocator]
 static ALLOCATOR: Watching = Watching;
-
-/// `inspect` reads one PDF at a time, so tests that call it take turns.
-static PDF: Mutex<()> = Mutex::new(());
-
-fn one_pdf_at_a_time() -> MutexGuard<'static, ()> {
-    PDF.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn convert_to_txt(pdf: &Path) -> kiln_core::Result<PathBuf> {
-    let pdf = pdf.to_path_buf();
-    on_parser(move || Kiln::new().convert(&pdf, "txt", &Options::default()))
-}
-
-fn facts_of(pdf: &Path) -> Facts {
-    inspect(&Kiln::new(), pdf, &Options::default(), &CancelToken::new()).expect("a PDF has facts")
-}
-
-/// What `inspect` finds in a PDF of one page whose text Kiln can't read.
-const UNREADABLE: PdfFacts = PdfFacts {
-    pages: 1,
-    has_text: Some(false),
-};
-
-fn square() -> Object {
-    vec![0.into(), 0.into(), 200.into(), 200.into()].into()
-}
-
-fn helvetica(doc: &mut Document) -> ObjectId {
-    doc.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Helvetica",
-    })
-}
-
-/// A form XObject of `subtype`, put at `id`. A form with `resources` `None`
-/// has none of its own.
-fn put_form(
-    doc: &mut Document,
-    id: ObjectId,
-    subtype: &str,
-    resources: Option<Object>,
-    content: &str,
-) {
-    let mut dict = dictionary! {
-        "Type" => "XObject",
-        "Subtype" => subtype,
-        "BBox" => square(),
-    };
-    if let Some(resources) = resources {
-        dict.set("Resources", resources);
-    }
-    doc.objects.insert(
-        id,
-        Object::Stream(Stream::new(dict, content.as_bytes().to_vec())),
-    );
-}
-
-/// Finishes `doc` as one page drawn with `resources` and `content`, and
-/// saves it at `path`.
-fn one_page(mut doc: Document, path: &Path, resources: Object, content: &str) {
-    let contents = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
-    let pages = doc.new_object_id();
-    let page = doc.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages,
-        "MediaBox" => square(),
-        "Contents" => contents,
-        "Resources" => resources,
-    });
-    doc.objects.insert(
-        pages,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Count" => 1,
-            "Kids" => vec![Object::Reference(page)],
-        }),
-    );
-    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
-    doc.trailer.set("Root", catalog);
-    doc.save(path).expect("write the test PDF");
-}
-
-/// A resource dictionary naming `forms` as `F1`, `F2` and so on.
-fn xobjects(forms: &[ObjectId]) -> Dictionary {
-    let mut named = Dictionary::new();
-    for (i, form) in forms.iter().enumerate() {
-        named.set(format!("F{}", i + 1), *form);
-    }
-    dictionary! { "XObject" => named }
-}
-
-/// How the last form of a chain ends.
-enum Ending {
-    /// It writes "Deep text" and draws nothing more.
-    Text,
-    /// It draws itself.
-    Itself,
-}
-
-/// Writes a one-page PDF at `path` whose page draws a first form, which draws
-/// a second, and so on for `depth` forms, then the `ending`.
-fn chain_pdf(path: &Path, depth: usize, ending: Ending) {
-    let mut doc = Document::with_version("1.7");
-    let forms: Vec<ObjectId> = (0..depth).map(|_| doc.new_object_id()).collect();
-    let font = helvetica(&mut doc);
-    for (i, id) in forms.iter().enumerate() {
-        let (resources, content) = match (forms.get(i + 1), &ending) {
-            (Some(next), _) => (xobjects(&[*next]), "/F1 Do"),
-            (None, Ending::Itself) => (xobjects(&[*id]), "/F1 Do"),
-            (None, Ending::Text) => (
-                dictionary! { "Font" => dictionary! { "T1" => font } },
-                "BT /T1 12 Tf 10 100 Td (Deep text) Tj ET",
-            ),
-        };
-        put_form(&mut doc, *id, "Form", Some(resources.into()), content);
-    }
-    one_page(doc, path, xobjects(&forms[..1]).into(), "/F1 Do");
-}
-
-#[test]
-fn a_form_that_draws_itself_is_refused() {
-    let _turn = one_pdf_at_a_time();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("loop.pdf");
-    chain_pdf(&pdf, 1, Ending::Itself);
-
-    let err = convert_to_txt(&pdf).unwrap_err();
-    assert!(matches!(err, Error::Unsafe(_)), "{err:?}");
-    assert_eq!(err.to_string(), SELF_REFERENCE);
-    assert_eq!(files_in(dir.path()), ["loop.pdf"], "no output was left");
-
-    // Its facts are still read: the page count is there, and the first page
-    // gives no text.
-    assert_eq!(facts_of(&pdf).pdf, Some(UNREADABLE));
-}
-
-#[test]
-fn forms_that_draw_each_other_are_refused() {
-    let _turn = one_pdf_at_a_time();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("pair.pdf");
-    // The page draws the first form, which draws the second, which draws
-    // itself.
-    chain_pdf(&pdf, 2, Ending::Itself);
-    let err = convert_to_txt(&pdf).unwrap_err();
-    assert_eq!(err.to_string(), SELF_REFERENCE);
-
-    // The second draws the first back.
-    let mut doc = Document::with_version("1.7");
-    let (a, b) = (doc.new_object_id(), doc.new_object_id());
-    put_form(&mut doc, a, "Form", Some(xobjects(&[b]).into()), "/F1 Do");
-    put_form(&mut doc, b, "Form", Some(xobjects(&[a]).into()), "/F1 Do");
-    let pdf = dir.path().join("ring.pdf");
-    one_page(doc, &pdf, xobjects(&[a]).into(), "/F1 Do");
-    let err = convert_to_txt(&pdf).unwrap_err();
-    assert_eq!(err.to_string(), SELF_REFERENCE);
-}
-
-#[test]
-fn forms_nested_33_deep_are_refused_and_32_are_read() {
-    let _turn = one_pdf_at_a_time();
-    let dir = tempfile::tempdir().unwrap();
-
-    let deep = dir.path().join("deep-33.pdf");
-    chain_pdf(&deep, 33, Ending::Text);
-    let err = convert_to_txt(&deep).unwrap_err();
-    assert!(matches!(err, Error::Unsafe(_)), "{err:?}");
-    assert_eq!(err.to_string(), SELF_REFERENCE);
-    assert!(
-        !dir.path().join("deep-33.txt").exists(),
-        "a refused file leaves no text"
-    );
-
-    let fine = dir.path().join("deep-32.pdf");
-    chain_pdf(&fine, 32, Ending::Text);
-    let out = convert_to_txt(&fine).unwrap();
-    let text = fs::read_to_string(&out).unwrap();
-    assert!(text.contains("Deep text"), "{text:?}");
-}
-
-/// A form with no resources of its own is drawn with the page's, so it can
-/// draw itself by naming itself there. Whatever the form says it is, the
-/// reader draws it all the same.
-#[test]
-fn a_form_without_resources_that_draws_itself_is_refused() {
-    let _turn = one_pdf_at_a_time();
-    let dir = tempfile::tempdir().unwrap();
-    for subtype in ["Form", "Image", "Unknown"] {
-        let mut doc = Document::with_version("1.7");
-        let form = doc.new_object_id();
-        put_form(&mut doc, form, subtype, None, "/F1 Do");
-        let pdf = dir.path().join(format!("{subtype}.pdf"));
-        one_page(doc, &pdf, xobjects(&[form]).into(), "/F1 Do");
-
-        let err = convert_to_txt(&pdf).unwrap_err();
-        assert!(matches!(err, Error::Unsafe(_)), "{subtype}: {err:?}");
-        assert_eq!(err.to_string(), SELF_REFERENCE, "{subtype}");
-    }
-}
-
-/// A page that is its own ancestor in the page tree, with no resources or
-/// media box of its own to find before the loop.
-#[test]
-fn a_page_that_is_its_own_parent_is_refused() {
-    let _turn = one_pdf_at_a_time();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("parent.pdf");
-    let mut doc = Document::with_version("1.7");
-    let pages = doc.new_object_id();
-    let page = doc.new_object_id();
-    let contents = doc.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
-    doc.objects.insert(
-        page,
-        Object::Dictionary(dictionary! {
-            "Type" => "Page",
-            "Parent" => page,
-            "Contents" => contents,
-        }),
-    );
-    doc.objects.insert(
-        pages,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Count" => 1,
-            "Kids" => vec![Object::Reference(page)],
-        }),
-    );
-    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
-    doc.trailer.set("Root", catalog);
-    doc.save(&pdf).unwrap();
-
-    let err = convert_to_txt(&pdf).unwrap_err();
-    assert!(matches!(err, Error::Unsafe(_)), "{err:?}");
-    assert_eq!(err.to_string(), SELF_REFERENCE);
-    assert_eq!(facts_of(&pdf).pdf, Some(UNREADABLE));
-}
-
-/// PDFs that list a form where it could loop, and never draw it that way,
-/// are ordinary: some makers give every form the page's own resources, and
-/// some give none.
-#[test]
-fn forms_that_only_share_the_pages_resources_are_read() {
-    let _turn = one_pdf_at_a_time();
-    let dir = tempfile::tempdir().unwrap();
-    let mut doc = Document::with_version("1.7");
-    let font = helvetica(&mut doc);
-    let (bare, sharing) = (doc.new_object_id(), doc.new_object_id());
-    // The resources every form and the page use: they name both forms and
-    // the font. The shared dictionary is one object, as makers write it.
-    let shared = doc.new_object_id();
-    let mut resources = xobjects(&[bare, sharing]);
-    resources.set("Font", dictionary! { "T1" => font });
-    doc.objects.insert(shared, Object::Dictionary(resources));
-    put_form(
-        &mut doc,
-        bare,
-        "Form",
-        None,
-        "BT /T1 12 Tf 10 100 Td (Bare form) Tj ET",
-    );
-    put_form(
-        &mut doc,
-        sharing,
-        "Form",
-        Some(Object::Reference(shared)),
-        "BT /T1 12 Tf 10 50 Td (Sharing form) Tj ET",
-    );
-    let pdf = dir.path().join("shared.pdf");
-    one_page(doc, &pdf, Object::Reference(shared), "/F1 Do /F2 Do");
-
-    let out = convert_to_txt(&pdf).unwrap();
-    let text = fs::read_to_string(&out).unwrap();
-    assert!(
-        text.contains("Bare form") && text.contains("Sharing form"),
-        "{text:?}"
-    );
-    assert_eq!(facts_of(&pdf).pdf.unwrap().has_text, Some(true));
-}
 
 fn convert_to_png(svg: &Path, size: Limit) -> kiln_core::Result<PathBuf> {
     let svg = svg.to_path_buf();
@@ -509,7 +233,13 @@ fn a_turbulence_of_a_hundred_thousand_octaves_fails_fast() {
     assert_eq!(err.to_string(), SVG_TOO_HEAVY);
     assert_eq!(files_in(dir.path()), ["noise.svg"]);
     // Its preview is a drawing too, and is refused as quickly.
-    let facts = facts_of(&dir.path().join("noise.svg"));
+    let facts = inspect(
+        &Kiln::new(),
+        &dir.path().join("noise.svg"),
+        &Options::default(),
+        &CancelToken::new(),
+    )
+    .expect("an SVG has facts");
     assert!(facts.picture.is_none());
     let took = started.elapsed();
     assert!(took < Duration::from_secs(10), "took {took:?}");
