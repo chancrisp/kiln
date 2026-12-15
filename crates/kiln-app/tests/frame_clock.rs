@@ -35,6 +35,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW,
     ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -359,9 +360,13 @@ fn quantile(v: &[f64], p: f64) -> f64 {
 /// (`EnumDisplaySettings`; the compositor's own timing can't be asked
 /// about another process's window).
 fn refresh_ms(hwnd: HWND) -> f64 {
+    // SAFETY: a plain lookup on the test window.
+    monitor_ms(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn monitor_ms(monitor: HMONITOR) -> f64 {
     // SAFETY: plain queries, with the structures' sizes set.
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         assert!(GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool());
@@ -493,8 +498,8 @@ fn in_physical_pixels() {
     }
 }
 
-/// The monitors' work areas, in this thread's coordinates.
-fn monitors() -> Vec<RECT> {
+/// Monitor handles and work areas in this thread's coordinates.
+fn monitors() -> Vec<(HMONITOR, RECT)> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -504,12 +509,12 @@ fn monitors() -> Vec<RECT> {
         // enumeration; the structure's size is set.
         unsafe {
             if GetMonitorInfoW(m, &mut info).as_bool() {
-                (*(out.0 as *mut Vec<RECT>)).push(info.rcWork);
+                (*(out.0 as *mut Vec<(HMONITOR, RECT)>)).push((m, info.rcWork));
             }
         }
         true.into()
     }
-    let mut out: Vec<RECT> = vec![];
+    let mut out: Vec<(HMONITOR, RECT)> = vec![];
     // SAFETY: the callback writes only into `out`, which outlives the call.
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut _ as isize));
@@ -528,6 +533,91 @@ struct Probe {
     gaps: Vec<f64>,
     /// Waits on its waitable that timed out (100 ms).
     timeouts: u32,
+    /// Present returned without displaying a frame.
+    occluded: bool,
+}
+
+impl Probe {
+    fn steady(&self, primary: f64, fastest: f64) -> bool {
+        if self.occluded || self.timeouts != 0 || self.gaps.len() < 8 {
+            return false;
+        }
+        let median = quantile(&self.gaps, 0.5);
+        quantile(&self.gaps, 0.95) <= 1.25 * median
+            || mixed_refresh_cadence(&self.gaps, primary, fastest)
+    }
+}
+
+/// On mixed displays a 60 Hz desktop can be presented on 144 Hz boundaries:
+/// two refreshes, then sometimes three. Require both the expected average and
+/// a bounded phase error throughout. A burst of missed frames followed by a
+/// burst of fast frames can have the right histogram but the wrong timing.
+fn mixed_refresh_cadence(gaps: &[f64], primary: f64, fastest: f64) -> bool {
+    let ratio = primary / fastest;
+    if gaps.len() < 30 || ratio <= 1.0 || ratio.fract() == 0.0 {
+        return false;
+    }
+    // Allow for integer display mode labels (e.g. 59 Hz for 59.94).
+    let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+    if (mean - primary).abs() > 0.02 * primary {
+        return false;
+    }
+    let short = ratio.floor() * fastest;
+    let long = ratio.ceil() * fastest;
+    let mut phase = 0.0;
+    for &gap in gaps {
+        // Each sample must be near one of the two adjacent refresh counts.
+        if (gap - short).abs().min((gap - long).abs()) > 0.25 * fastest {
+            return false;
+        }
+        phase += gap - mean;
+        if phase.abs() > 2.0 * fastest {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn mixed_refresh_accepts_paced_frames_but_rejects_stalls() {
+    let fast = 1000.0 / 144.0;
+    let primary = 1000.0 / 60.0;
+    let mut probe = Probe {
+        gaps: [2., 3., 2., 3., 2.]
+            .into_iter()
+            .cycle()
+            .take(80)
+            .map(|n| n * fast)
+            .collect(),
+        timeouts: 0,
+        occluded: false,
+    };
+    assert!(probe.steady(primary, fast));
+    assert!(!probe.steady(primary, primary));
+    assert!(!probe.steady(1000.0 / 75.0, fast));
+    assert!(probe.steady(1000.0 / 59.0, fast));
+    probe.timeouts = 1;
+    assert!(!probe.steady(primary, fast));
+    probe.timeouts = 0;
+    probe.gaps[10] += fast * 2.0;
+    assert!(!probe.steady(primary, fast));
+    probe.gaps[10] = 2.0 * fast;
+    probe.gaps.sort_by(f64::total_cmp);
+    assert!(!probe.steady(primary, fast));
+}
+
+#[test]
+fn an_occluded_reference_cannot_establish_a_display_interval() {
+    let mut probe = Probe {
+        gaps: vec![16.66; 80],
+        timeouts: 0,
+        occluded: false,
+    };
+    assert!(probe.steady(16.66, 16.66));
+    probe.occluded = true;
+    assert!(!probe.steady(16.66, 16.66));
+    probe.gaps.clear();
+    assert!(!probe.steady(16.66, 16.66));
 }
 
 /// How often the compositor takes a window's frames on the monitor that
@@ -619,6 +709,7 @@ fn probe_compositor(area: RECT, run: Duration) -> Probe {
         swap.SetMaximumFrameLatency(1).unwrap();
         let waitable = swap.GetFrameLatencyWaitableObject();
         let (mut times, mut timeouts) = (vec![], 0);
+        let mut occluded = false;
         let start = Instant::now();
         let mut n = 0u32;
         while start.elapsed() < run {
@@ -637,7 +728,13 @@ fn probe_compositor(area: RECT, run: Duration) -> Probe {
                 .unwrap();
             let shade = (n % 30) as f32 / 30.0;
             context.ClearRenderTargetView(view.as_ref().unwrap(), &[shade, 0.2, 0.3, 1.0]);
-            let _ = swap.Present(1, DXGI_PRESENT(0));
+            let status = swap.Present(1, DXGI_PRESENT(0));
+            if status == DXGI_STATUS_OCCLUDED {
+                occluded = true;
+                break;
+            }
+            status.ok().expect("present the compositor probe");
+
             times.push(Instant::now());
         }
         let _ = CloseHandle(waitable);
@@ -648,7 +745,11 @@ fn probe_compositor(area: RECT, run: Duration) -> Probe {
             .skip(10)
             .map(|w| w[1].duration_since(w[0]).as_secs_f64() * 1000.0)
             .collect();
-        Probe { gaps, timeouts }
+        Probe {
+            gaps,
+            timeouts,
+            occluded,
+        }
     }
 }
 
@@ -764,14 +865,41 @@ fn a_bloom_is_drawn_at_the_displays_pace() {
     let dir = tempfile::tempdir().unwrap();
     let photo = dir.path().join("photo.png");
     std::fs::copy(fixture("photo.png"), &photo).unwrap();
-    for area in monitors() {
+    let screens = monitors();
+    assert!(!screens.is_empty(), "no display to measure");
+    // SAFETY: read-only queries. The primary display contains the desktop origin.
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    let primary = monitor_ms(unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
+    });
+    let fastest = screens
+        .iter()
+        .map(|&(m, _)| monitor_ms(m))
+        .fold(primary, f64::min);
+    for (_, area) in screens {
         let mut tries = vec![];
         let (gaps, tick, refresh) = loop {
             let (gaps, probe, refresh) = bloom_on(area, &photo);
             // The interval the compositor takes this monitor's windows at,
             // measured beside the bloom, under the same load.
+            if remote && probe.occluded {
+                println!("skipped: the remote desktop is not displaying the reference window");
+                return;
+            }
+            if probe.occluded || probe.gaps.len() < 8 {
+                tries.push(format!(
+                    "occluded {}, {} intervals",
+                    probe.occluded,
+                    probe.gaps.len()
+                ));
+                assert!(
+                    tries.len() < BLOOM_TRIES,
+                    "no visible compositor reference: {tries:?}"
+                );
+                continue;
+            }
             let tick = quantile(&probe.gaps, 0.5);
-            let steady = probe.timeouts == 0 && quantile(&probe.gaps, 0.95) <= 1.25 * tick;
+            let steady = probe.steady(primary, fastest);
             tries.push(format!(
                 "probe p50 {tick:.2} ms, p95 {:.2} ms, {} timeouts",
                 quantile(&probe.gaps, 0.95),

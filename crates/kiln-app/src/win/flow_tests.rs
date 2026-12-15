@@ -4788,6 +4788,10 @@ fn ctrl_comma_opens_settings_and_escape_and_back_close_it() {
 
 /// Hand the window notice `id` as a second launch does, under `tag`.
 fn send_notice(rig: &Rig, tag: usize, id: u64) -> isize {
+    send_notice_to(rig.hwnd, tag, id)
+}
+
+fn send_notice_to(hwnd: HWND, tag: usize, id: u64) -> isize {
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
     use windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA;
     let data = id.to_le_bytes();
@@ -4796,11 +4800,11 @@ fn send_notice(rig: &Rig, tag: usize, id: u64) -> isize {
         cbData: data.len() as u32,
         lpData: data.as_ptr() as *mut _,
     };
-    // SAFETY: a send to this thread's own window; `cds` and `data` outlive
+    // SAFETY: a send to the rig's live window; `cds` and `data` outlive
     // it.
     unsafe {
         SendMessageW(
-            rig.hwnd,
+            hwnd,
             WM_COPYDATA,
             Some(WPARAM(0)),
             Some(LPARAM(&cds as *const _ as isize)),
@@ -4984,6 +4988,29 @@ fn a_notice_link_with_a_current_id_shows_that_rows_file_in_its_folder() {
     // Again, from the toast still in the notification centre: the same.
     assert_eq!(send_notice(&rig, handoff::SHOW_NOTICE, id), 1);
     assert_eq!(script::ran(), ["show in folder"]);
+}
+
+#[test]
+fn a_notice_from_another_thread_is_answered_before_opening_explorer() {
+    let rig = Rig::new();
+    let id = saved_toast(&rig);
+    let state = Rc::new(std::cell::Cell::new(0));
+    let seen = state.clone();
+    script::answer_with(move |_, effect| match effect {
+        Effect::ShowInFolder { .. } => {
+            // SAFETY: query this thread's current message, with no reserved data.
+            seen.set(unsafe { InSendMessageEx(None) });
+            Reply::Ok(true)
+        }
+        other => panic!("only Explorer opens: {}", other.name()),
+    });
+    // The rig stays on this thread and pumps the other launch's message.
+    let hwnd = rig.hwnd.0 as usize;
+    let sender =
+        std::thread::spawn(move || send_notice_to(HWND(hwnd as _), handoff::SHOW_NOTICE, id));
+    assert!(pump_until(&rig, Duration::from_secs(5), |_| sender.is_finished()));
+    assert_eq!(sender.join().unwrap(), 1);
+    assert_ne!(state.get() & ISMEX_REPLIED, 0);
 }
 
 #[test]

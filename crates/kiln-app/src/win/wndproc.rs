@@ -495,7 +495,16 @@ pub(super) fn handle(app: &mut App, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             // notices are acted on.
             // SAFETY: this is a WM_COPYDATA's lparam, read for the message.
             if let Some(id) = unsafe { handoff::received_notice(lparam) } {
-                return Some(LRESULT(isize::from(app.open_notice(id))));
+                let result = LRESULT(isize::from(app.open_notice(id)));
+                // Answer the other process before the queued ShowInFolder
+                // effect calls Explorer. Shell COM calls can fail while
+                // Windows is waiting for a synchronous message reply.
+                // SAFETY: the notice id was copied. Nothing reads the
+                // sender's WM_COPYDATA buffer after this point.
+                unsafe {
+                    let _ = ReplyMessage(result);
+                }
+                return Some(result);
             }
             // Files and a format, from Explorer's Convert to menu: listed,
             // then converted at once.
