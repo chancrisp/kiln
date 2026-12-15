@@ -14,6 +14,8 @@ The first version.
   video and subtitles, documents, office files, spreadsheets and slides,
   e-books, and PDF. A pair no single engine can do runs in two steps through a
   shared format, such as JPEG XL to JPG through PNG.
+- Kiln keeps AVIF transparency when converting to PNG. It reports an error
+  for transparent tiled AVIFs and saves no file.
 - Dropped, added, pasted and opened files are listed and selected. The side
   pane lists every format they can become and the tools in one scrolling
   list, one click each, with **Options** on the rows of formats that have

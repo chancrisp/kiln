@@ -100,7 +100,7 @@ are cut out of a copy before LibreOffice opens it.
 Windows' codecs write AAC, M4A, WMA and AC3, and read HEIC, AVIF, HEVC, AV1
 and VP9 through Microsoft's extensions:
 
-- **HEIC and AVIF** are read by Windows through the HEIF Image and HEVC Video Extensions and the AV1 Video Extension, and by the included FFmpeg where Windows can't. A transparent AVIF goes to FFmpeg, so its transparency is kept.
+- **HEIC and AVIF** are read by Windows through the HEIF Image and HEVC Video Extensions and the AV1 Video Extension, and by the included FFmpeg where Windows can't. Kiln uses FFmpeg to keep AVIF transparency. If the image is tiled and transparent, Kiln reports an error and saves no file.
 - **HEVC, AV1 and VP9 video** that Kiln's own engine reads need the extension for that codec when the picture is encoded again; a copy needs none. The included FFmpeg converts the file instead where the extension is missing. **Get HEVC extension** (or AV1, VP9) opens the extension's page in the Microsoft Store.
 - **N editions** of Windows leave the codecs out until the Media Feature Pack is added. A file that needs them says `Needs Windows' Media Feature Pack, which isn't installed.`, and **Get Media Feature Pack** opens Windows' Optional features page.
 - **MP3** is written by `lame_enc.dll`, beside `kiln-app.exe` and `kiln.exe`. If it is missing, the row says `Kiln's MP3 encoder is missing. Reinstall Kiln to fix it.`

@@ -503,8 +503,8 @@ pub(crate) fn decode_full(input: &Path, ext: &str, cancel: &CancelToken) -> Resu
 /// read, or one with transparency, or a JPG Kiln's own reader can't read,
 /// when `fallback` is given. Without either, a HEIC's or AVIF's error
 /// names the Store extension to get. Every job that may
-/// read a HEIC or AVIF gives a fallback: without one, a transparent AVIF is
-/// read opaque by Windows.
+/// read a HEIC or AVIF gives a fallback. Without one, a transparent AVIF
+/// is refused because Windows can return an opaque picture.
 pub(crate) fn decode_with(
     input: &Path,
     ext: &str,
@@ -953,21 +953,34 @@ fn decode_heif(
         }
         decoded
     };
-    // FFmpeg's answer when it was asked first, for a transparent picture.
+    // Windows can report success after reading just the colour tile.
+    // Never fall back to it for an AVIF with a separate alpha plane.
     let mut tried = None;
     if extras.alpha {
-        if let Some(fallback) = fallback {
-            match decode_by_ffmpeg(input, ext, cancel, fallback) {
-                Ok(decoded) => return Ok(with_profile(decoded)),
-                Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(Error::EngineMissing { .. }) if ext == "avif" => {
-                    return Err(Error::Decode {
-                        path: input.to_path_buf(),
-                        reason: "Needs FFmpeg to keep this AVIF's transparency.".to_owned(),
-                    })
-                }
-                Err(e) => tried = Some(e),
+        let refused = |reason: &str| Error::Decode {
+            path: input.to_path_buf(),
+            reason: reason.to_owned(),
+        };
+        if ext == "avif" && extras.grid.is_some() {
+            return Err(refused(
+                "Kiln can't keep the transparency in this tiled AVIF.",
+            ));
+        }
+        let result = match fallback {
+            Some(fallback) => decode_by_ffmpeg(input, ext, cancel, fallback),
+            None => Err(Error::EngineMissing { engine: "FFmpeg" }),
+        };
+        match result {
+            Ok(decoded) if ext == "avif" && !decoded.image.color().has_alpha() => {
+                return Err(refused("Kiln couldn't read this AVIF's transparency."))
             }
+            Ok(decoded) => return Ok(with_profile(decoded)),
+            Err(Error::EngineMissing { .. }) if ext == "avif" => {
+                return Err(refused("Needs FFmpeg to keep this AVIF's transparency."))
+            }
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) if ext == "avif" => return Err(e),
+            Err(e) => tried = Some(e),
         }
     }
     let unread = if windows_hidden() {

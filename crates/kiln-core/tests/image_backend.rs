@@ -1079,6 +1079,23 @@ fn a_transparent_avif_keeps_its_alpha_in_a_png() {
 }
 
 #[test]
+fn a_transparent_avif_grid_never_saves_an_opaque_png() {
+    // A 64 x 64 single-tile grid with a separate horizontal alpha ramp
+    // from 0 to 255. Windows can decode the colour tile alone and report
+    // success even though the alpha plane is missing.
+    let (dir, input) = staged("alpha-grid.avif");
+    let original = fs::read(&input).unwrap();
+    let err = convert(&input, "png").unwrap_err();
+    assert!(matches!(&err, Error::Decode { .. }), "{err:?}");
+    assert_eq!(
+        kiln_core::JobError::from(err).message,
+        "Kiln can't keep the transparency in this tiled AVIF."
+    );
+    assert_eq!(files_in(dir.path()), ["alpha-grid.avif"]);
+    assert_eq!(fs::read(input).unwrap(), original);
+}
+
+#[test]
 fn a_grid_heic_or_avif_is_read_whole() {
     for name in ["sample.heic", "sample.avif"] {
         let dir = tempfile::tempdir().unwrap();
