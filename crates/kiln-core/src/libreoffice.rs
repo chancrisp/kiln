@@ -9,7 +9,7 @@ use std::process::Command;
 
 use crate::converter::{Context, Converter, Progress, Request};
 use crate::error::{Error, Result};
-use crate::job::stem_of;
+use crate::job::{stem_of, WorkDir};
 use crate::process;
 
 pub struct LibreOfficeConverter;
@@ -222,51 +222,39 @@ const PROFILE_ROOT_MAX: usize = 80;
 
 /// The job's LibreOffice profile. It goes in the job's folder, and with it,
 /// unless that folder's path is too long even by its short name; then in
-/// `%LOCALAPPDATA%\Kiln\lo`, in a folder named as the job's, removed when
+/// `%LOCALAPPDATA%\Kiln\lo`, in its own locked job folder, removed when
 /// this is dropped. Any left there by a Kiln that has since closed are
 /// cleared first, as old job folders are.
 struct Profile {
     /// The folder, by its short name, given to LibreOffice.
     dir: PathBuf,
     /// The folder made outside the job's, to remove when done.
-    own: Option<PathBuf>,
+    _own: Option<WorkDir>,
 }
 
 impl Profile {
     fn make(work: &Path, local: Option<&Path>) -> Result<Self> {
         let in_job = short_path(work).join("lo");
-        let name = work
-            .file_name()
-            .filter(|_| in_job.as_os_str().len() > PROFILE_ROOT_MAX);
-        let (Some(local), Some(name)) = (local, name) else {
+        let Some(local) = local.filter(|_| in_job.as_os_str().len() > PROFILE_ROOT_MAX) else {
             return Ok(Self {
                 dir: make_profile(work)?,
-                own: None,
+                _own: None,
             });
         };
         let root = local.join("Kiln").join("lo");
-        fs::create_dir_all(&root).map_err(|e| Error::io(&root, e))?;
         crate::job::sweep_stale_jobs(&root);
-        let dir = root.join(name);
-        write_profile(&dir)?;
+        // Concurrent chains can both be in a folder named step-1. Give
+        // each profile its own lock and lifetime, even across processes.
+        let own = WorkDir::create(&root)?;
+        write_profile(own.path())?;
         Ok(Self {
-            dir: short_path(&dir),
-            own: Some(dir),
+            dir: short_path(own.path()),
+            _own: Some(own),
         })
     }
 
     fn dir(&self) -> &Path {
         &self.dir
-    }
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        if let Some(dir) = &self.own {
-            // Only the folder made for this job, which LibreOffice has
-            // closed by now.
-            let _ = fs::remove_dir_all(dir);
-        }
     }
 }
 
@@ -553,23 +541,54 @@ mod tests {
         // Drives without short names need the same local fallback the job uses.
         assert!(profile.as_os_str().len() <= PROFILE_ROOT_MAX);
         let in_job = short_path(&long).join("lo");
-        let expected = if in_job.as_os_str().len() <= PROFILE_ROOT_MAX {
-            in_job
+        let actual = fs::canonicalize(profile).unwrap();
+        if in_job.as_os_str().len() <= PROFILE_ROOT_MAX {
+            assert_eq!(actual, fs::canonicalize(in_job).unwrap());
         } else {
-            local.path().join("Kiln/lo/job")
+            let root = fs::canonicalize(local.path().join("Kiln/lo")).unwrap();
+            assert_eq!(actual.parent(), Some(root.as_path()));
+        }
+    }
+
+    #[test]
+    fn concurrent_steps_under_long_paths_keep_separate_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let mut root = temp.path().to_path_buf();
+        // Several components stay long even on a drive with short names.
+        for _ in 0..10 {
+            root.push("abcdefgh");
+        }
+        let open = |job: &str| {
+            let step = root.join(job).join("step-1");
+            fs::create_dir_all(&step).unwrap();
+            Profile::make(&step, Some(local.path())).unwrap()
         };
-        assert_eq!(
-            fs::canonicalize(profile).unwrap(),
-            fs::canonicalize(expected).unwrap()
-        );
+        let first = open("job-1-0-a");
+        let second = open("job-2-0-b");
+        let fallback = fs::canonicalize(local.path().join("Kiln/lo")).unwrap();
+        for profile in [&first, &second] {
+            assert!(fs::canonicalize(profile.dir())
+                .unwrap()
+                .starts_with(&fallback));
+            assert!(profile.dir().as_os_str().len() <= PROFILE_ROOT_MAX);
+        }
+        assert_ne!(first.dir(), second.dir());
+        let first_path = first.dir().to_owned();
+        let second_path = second.dir().to_owned();
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.join("user/registrymodifications.xcu").is_file());
+        drop(second);
+        assert!(!second_path.exists());
     }
 
     #[test]
     fn under_a_very_long_temp_the_profile_goes_to_a_short_folder_and_is_removed() {
         // D48.3: under a TEMP of about 205 characters even the job folder's
         // short name is too long for LibreOffice's profile, and it crashed.
-        // The profile then goes in Kiln's own short folder, named as the
-        // job's, and is gone when the job is done with it.
+        // The profile then goes in its own short folder, which is gone
+        // when the job is done with it.
         let temp = tempfile::tempdir().unwrap();
         let mut long = temp.path().to_path_buf();
         while long.as_os_str().len() < 205 {

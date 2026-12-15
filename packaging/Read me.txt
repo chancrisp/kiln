@@ -11,9 +11,14 @@ files on its window, or choose Add files: they are selected, and the side
 pane lists the formats they can become. Pick one, and the new file is saved
 next to the original.
 
-From a terminal, kiln.exe does the same work, for example:
+After installing the MSI, open a new terminal in the folder with your file.
     kiln convert photo.png jpg
-"kiln --help" lists the commands.
+    kiln --help
+
+For the portable ZIP, open PowerShell in the extracted folder. Replace
+the example path with your file's full path and keep the quotes.
+    .\kiln.exe convert "C:\My Photos\photo.png" jpg
+    .\kiln.exe --help
 
 Helper apps
 -----------
@@ -25,6 +30,12 @@ and creates slides from documents. LibreOffice handles slides, DOC files
 and writing XLS. Calibre writes MOBI and reads and writes AZW3. Kiln tells
 you which app a file needs. Find it in Settings > Helper apps.
 
+Numbers spreadsheets
+--------------------
+CSV exports use the values LibreOffice displays. A cell formatted to show
+whole numbers can turn 0.5 into 1 in the CSV. To keep decimal values,
+convert to XLSX and check the results there.
+
 Where Kiln keeps things
 -----------------------
 Settings:                  %APPDATA%\Kiln\settings.toml
@@ -33,10 +44,11 @@ Results not saved yet:     %LOCALAPPDATA%\Kiln\held, and a hidden .kiln-held
                            folder on the drive of the file they came from
 Windows' crash dumps:      %LOCALAPPDATA%\Kiln\CrashDumps (installer only)
 
-Uninstalling Kiln leaves these, so a later install keeps your settings. To
-remove them, delete the Kiln folders in %APPDATA%, %LOCALAPPDATA% and
-%TEMP%, and any .kiln-held folder at the top of a drive, after uninstalling.
-PRIVACY.md lists everything Kiln keeps and what it sends.
+Uninstalling Kiln keeps these files. If a result is missing, reconnect
+the drives you used and open Kiln again. You can use the portable version
+after uninstalling. Check that each result opens in the intended folder
+or in Documents\Kiln results. Leave the holding folders intact if anything
+is missing. See PRIVACY.md for details about storage and cleanup.
 
 Help
 ----

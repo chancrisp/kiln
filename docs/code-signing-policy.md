@@ -2,11 +2,11 @@
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-Kiln's releases are built and signed by the workflow `.github/workflows/release.yml`, on GitHub's own runners, from the source in this repository. Every release is approved by hand before it is signed. How it works is in [packaging/SIGNING.md](../packaging/SIGNING.md).
+Kiln 0.1.0 is unsigned. The workflow `.github/workflows/release.yml` builds releases on GitHub's runners from this repository. The planned SignPath process requires manual approval before signing. How it works is in [packaging/SIGNING.md](../packaging/SIGNING.md).
 
 From the first signed release, Kiln's own files are signed: `kiln-app.exe`, `kiln.exe`, `lame_enc.dll` (Kiln's build of the LAME encoder, if SignPath Foundation agrees it counts as Kiln's) and the MSI installer. The FFmpeg build that comes with Kiln is another project's, and its files are not signed with Kiln's certificate.
 
-Kiln 0.1.0 is not signed. Signing starts with the first release after SignPath Foundation accepts the project.
+Signing starts with the first release after SignPath Foundation accepts the project.
 
 ## Team roles
 

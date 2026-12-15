@@ -1038,7 +1038,7 @@ impl WorkDir {
         Self::create(&root)
     }
 
-    fn create(root: &Path) -> Result<Self> {
+    pub(crate) fn create(root: &Path) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(root).map_err(|e| Error::io(root, e))?;
         let nanos = SystemTime::now()

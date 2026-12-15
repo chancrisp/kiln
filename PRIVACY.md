@@ -24,4 +24,6 @@ The helper apps Kiln can use (FFmpeg, Pandoc, LibreOffice and Calibre) run on yo
 | Work files during a conversion | `%TEMP%\Kiln` | Removed as each job ends |
 | Kiln's start-up entry, its Send to shortcut and its Open with entries | Windows' registry and your Send to folder | Yes, by the MSI's uninstall, for the account that runs it. A portable Kiln's start-up entry goes when the drag-wheel is turned off. |
 
-Uninstalling keeps your settings and logs, as most Windows apps do, so a later install starts where you left off. To remove everything Kiln left, uninstall it, then delete the three `Kiln` folders above: in `%APPDATA%`, in `%LOCALAPPDATA%` and in `%TEMP%`, and any `.kiln-held` folder at the top of a drive.
+Uninstalling keeps your settings, logs and results waiting to be saved. Before clearing your data, reconnect any drives you used and open Kiln to retry pending saves. The portable version works after uninstalling. Verify each result in its destination or in `Documents\Kiln results`. Until then, keep `%LOCALAPPDATA%\Kiln\held` and hidden `.kiln-held` folders intact. Never clear a shared drive's entire holding folder.
+
+Once your files are safe, close all copies of Kiln. You can remove your own settings, logs and crash reports from the locations above. Check work folders for files you still need before clearing them.

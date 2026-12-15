@@ -106,6 +106,21 @@ fn run_pairs(pairs: Vec<(String, String)>, envs: &[(&str, &str)]) {
                         .collect();
                     match written.as_slice() {
                         [one] => assert_eq!(*one, dir.path().join(format!("{stem}.{to}"))),
+                        sheets if from == "numbers" && to == "csv" && sheets.len() > 1 => {
+                            // An external Numbers workbook can yield several named sheets.
+                            let mut names = std::collections::HashSet::new();
+                            let prefix = format!("{stem}-");
+                            for path in sheets {
+                                assert_eq!(path.parent(), Some(dir.path()));
+                                let name = path.file_name().unwrap().to_str().unwrap();
+                                let sheet = name
+                                    .strip_prefix(&prefix)
+                                    .and_then(|s| s.strip_suffix(".csv"))
+                                    .expect("expected workbook-sheet.csv");
+                                assert!(!sheet.trim().is_empty());
+                                assert!(names.insert(sheet.to_lowercase()), "duplicate {name}");
+                            }
+                        }
                         many => {
                             assert!(
                                 paged(&from) && many.len() > 1,

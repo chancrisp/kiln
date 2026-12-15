@@ -10,7 +10,10 @@ a format in the side pane, and the new file is saved next to the original.
 
 SIGNED_LINE
 
-- `SHA256SUMS.txt` lists every file's SHA-256.
+- `SHA256SUMS.txt` lists the SHA-256 hashes of the five downloads. In the
+  download folder, run `Get-FileHash .\Kiln-VERSION-x64.msi -Algorithm SHA256`
+  in PowerShell, substituting the ZIP name if needed. If the hash differs
+  from the matching line in `SHA256SUMS.txt`, do not run the download.
 - `Kiln-VERSION-source.zip` is the source of this release, and
   `Kiln-VERSION-ffmpeg-source.zip` is the source of the FFmpeg build it
   includes.
@@ -35,7 +38,8 @@ Code signing policy: https://github.com/chancrisp/kiln/blob/main/docs/code-signi
 - **The drag-wheel**, if you turn it on in Settings, lets you pick a format
   while dragging a file anywhere in Windows.
 - **A command line:** `kiln convert photo.png jpg` does the same work from a
-  terminal.
+  new terminal after MSI installation. For the portable ZIP, open PowerShell
+  in the extracted folder and run `.\kiln.exe --help` to get started.
 - **Themes:** light, dark, Dracula, Gruvbox, Monokai, Nord, Solarized Dark and
   Solarized Light. Kiln also follows Windows' contrast themes, each monitor's
   scale and Windows' Text size, and works with the keyboard and Narrator.
@@ -56,6 +60,12 @@ clean PC.
 A file that needs a helper app says which, with a button such as
 **Get Pandoc** that opens its download page. N editions of Windows need the
 Media Feature Pack for some sound and video formats.
+
+## Numbers spreadsheets
+
+When you convert a Numbers file to CSV, LibreOffice writes the values as
+displayed. Whole-number formatting can round `0.5` to `1` in the CSV.
+Choose XLSX if you need the underlying decimals and check them there.
 
 ## Video quality
 

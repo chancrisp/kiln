@@ -44,9 +44,13 @@ original, with **Show in folder** on its row.
 - **Installer.** `Kiln-<version>-x64.msi` installs into Program Files, adds a Start menu entry and puts `kiln` on PATH. It also adds Kiln to Open with for the files it converts, and, for the account that installs it, to Send to.
 - **Portable.** Unzip `Kiln-<version>-x64-portable.zip` anywhere and run `kiln-app.exe`.
 
-Releases are signed as the [code signing policy](docs/code-signing-policy.md)
-describes. Until a release is signed, Windows SmartScreen may warn before Kiln
-starts: choose **More info**, then **Run anyway**.
+**Kiln 0.1.0 is unsigned.** Windows may show a warning. Download the MSI or
+portable ZIP from [Kiln releases](https://github.com/chancrisp/kiln/releases).
+In PowerShell, open the download folder and run
+`Get-FileHash .\Kiln-0.1.0-x64.msi -Algorithm SHA256`. For the portable
+version, use the ZIP filename instead. Compare the hash with the matching
+line in `SHA256SUMS.txt` on that release. If it differs, do not run the file.
+See the [code signing policy](docs/code-signing-policy.md).
 
 The MSI and the portable ZIP on the release page come with FFmpeg, an LGPL
 build in the `ffmpeg` folder beside Kiln. On a PC with nothing else
@@ -114,8 +118,12 @@ carries and what Kiln keeps on your PC.
 entry and its Open with and Send to entries. It keeps your settings in
 `%APPDATA%\Kiln` and the log, crash reports and any results waiting to be
 saved in `%LOCALAPPDATA%\Kiln`, so a later install starts where you left off.
-Delete those folders, and any hidden `.kiln-held` folder at the top of a drive,
-after uninstalling to remove them.
+
+**Before cleaning up**, reconnect any drives you used and open Kiln again.
+If you already uninstalled it, you can run the portable version. Check that
+each expected file opens in its destination or in `Documents\Kiln results`.
+Keep `%LOCALAPPDATA%\Kiln\held` and any hidden `.kiln-held` folders intact
+while files are missing. A drive may hold results from other sessions.
 
 </details>
 
@@ -371,7 +379,7 @@ files, a note is shown only when it holds for every one.
 - **Sound tracks.** A video with several sound tracks keeps the first one when it becomes another video or a sound file: `Keeps the first of 2 sound tracks.` FFmpeg takes the first picture and the first sound track. Where Kiln's own engine reads the file, it takes the first track it can read, which is a later one when the first is AC-3, E-AC-3, DTS or TrueHD. Kiln leaves the note out there.
 - **Subtitles.** A video becoming another video doesn't keep its subtitle tracks: `Subtitles aren't kept.`
 - **Text and structure.** A PDF becomes a document other than DOCX, ODT or RTF, an e-book or slides from its text and structure: `Keeps the text and its structure: no pictures, tables or page layout.` The target then reads `EPUB (text and structure)` in the options dialog and to Narrator, when every selected file is such a PDF.
-- **Spreadsheets.** A workbook with several sheets converts to CSV as one file for each sheet, named after the workbook and the sheet, such as `book-Sales.csv` and `book-Notes.csv`. A workbook with one sheet makes `book.csv`.
+- **Spreadsheets.** A workbook with several sheets converts to CSV as one file for each sheet, named after the workbook and the sheet, such as `book-Sales.csv` and `book-Notes.csv`. A workbook with one sheet makes `book.csv`. For Numbers files, LibreOffice writes the values as displayed. If a cell shows only whole numbers, `0.5` can become `1` in CSV. Export to XLSX instead if you need the underlying decimals and check the values there.
 - **Pictures in a document.** When Pandoc turns a document into DOCX, ODT, EPUB, PPTX, RTF, FB2 or IPYNB (a Markdown or HTML file, say), the pictures in the document's own folder and the folders inside it go in. A picture from a web address, or from outside that folder, becomes its alt text. Targets that only name their pictures, such as Markdown and HTML, keep the picture references as written.
 - **Photos.** A photo's EXIF orientation is applied, so it comes out upright, and its colour profile goes into the JPG, PNG, TIFF or WEBP when it is 4 MB or smaller. A larger profile is left out, and the conversion goes on.
 - **WEBP.** It is written lossy at the quality of the preset, or of `--quality`, with transparency kept. An animated GIF converted to WEBP stays animated: every frame, its timing and its loop count. A GIF with no loop count plays once.
@@ -380,6 +388,10 @@ files, a note is shown only when it holds for every one.
 </details>
 
 ## Command line
+
+After installing the MSI, open a new terminal to use `kiln`. For the portable
+ZIP, open PowerShell in the extracted folder and use `.\kiln.exe` in place of
+`kiln`. Put paths with spaces in quotes.
 
 <details>
 <summary><b>Commands, options and exit codes</b></summary>
