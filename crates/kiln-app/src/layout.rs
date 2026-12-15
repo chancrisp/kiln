@@ -1002,27 +1002,52 @@ fn at_least(h: f32, floor: f32) -> f32 {
 
 /// The empty window's group on `layer`, with the first-run card when
 /// `card` gives its lines' heights. The group is centred; where the layer
-/// is too short for it, the K goes, and where it is still too short the
-/// group starts at the top and the card runs past the layer's bottom.
+/// is too short the K goes first. At minimum height, tighten only the
+/// vertical gaps so the last line of help stays on screen.
 pub fn empty_state(layer: &Rect, card: Option<CardText>) -> EmptyState {
     let cw = card_width(layer.w);
     let card = card.map(|t| CardText {
         steps: t.steps.map(|h| at_least(h, EMPTY_LINE)),
         more: at_least(t.more, CARD_MORE_LINE),
     });
-    let card_h = card.map(|t| {
-        CARD_PAD
+    // Keep the normal layout until even the group without the K would
+    // clip. Leave room for the status line even when it has no text.
+    let normal_text = EMPTY_HEADLINE
+        + EMPTY_HEADLINE_GAP
+        + EMPTY_LINE
+        + EMPTY_BODY_GAP
+        + BUTTON_HEIGHT
+        + 2.0 * EMPTY_STATUS_GAP
+        + EMPTY_STATUS;
+    let compact = card.is_some_and(|t| {
+        let normal_card = 2.0 * CARD_PAD
             + CARD_TITLE
             + CARD_TITLE_GAP
             + t.steps.iter().sum::<f32>()
             + 2.0 * CARD_STEP_GAP
             + CARD_MORE_GAP
+            + t.more;
+        normal_text + normal_card + 2.0 * GRID > layer.h
+    });
+    let body_gap = if compact { GRID } else { EMPTY_BODY_GAP };
+    let status_gap = if compact { 2.0 } else { EMPTY_STATUS_GAP };
+    let pad_y = if compact { 8.0 } else { CARD_PAD };
+    let title_gap = if compact { 8.0 } else { CARD_TITLE_GAP };
+    let step_gap = if compact { GRID } else { CARD_STEP_GAP };
+    let more_gap = if compact { GRID } else { CARD_MORE_GAP };
+    let card_h = card.map(|t| {
+        pad_y
+            + CARD_TITLE
+            + title_gap
+            + t.steps.iter().sum::<f32>()
+            + 2.0 * step_gap
+            + more_gap
             + t.more
-            + CARD_PAD
+            + pad_y
     });
     // The text and button, then the status and the card under them.
-    let text = EMPTY_HEADLINE + EMPTY_HEADLINE_GAP + EMPTY_LINE + EMPTY_BODY_GAP + BUTTON_HEIGHT;
-    let under = EMPTY_STATUS_GAP + EMPTY_STATUS + card_h.map_or(0.0, |h| EMPTY_STATUS_GAP + h);
+    let text = EMPTY_HEADLINE + EMPTY_HEADLINE_GAP + EMPTY_LINE + body_gap + BUTTON_HEIGHT;
+    let under = status_gap + EMPTY_STATUS + card_h.map_or(0.0, |h| status_gap + h);
     let mark = EMPTY_MARK + EMPTY_MARK_GAP;
     let room = layer.h - 2.0 * EMPTY_PAD;
     let (with_mark, total) = if text + under + mark <= room {
@@ -1030,7 +1055,7 @@ pub fn empty_state(layer: &Rect, card: Option<CardText>) -> EmptyState {
     } else {
         (false, text + under)
     };
-    let top = if total <= room {
+    let top = if total <= layer.h {
         layer.y + (layer.h - total) / 2.0
     } else {
         layer.y + EMPTY_PAD
@@ -1053,41 +1078,36 @@ pub fn empty_state(layer: &Rect, card: Option<CardText>) -> EmptyState {
     let headline = line(y, EMPTY_HEADLINE);
     y += EMPTY_HEADLINE + EMPTY_HEADLINE_GAP;
     let body = line(y, EMPTY_LINE);
-    y += EMPTY_LINE + EMPTY_BODY_GAP;
+    y += EMPTY_LINE + body_gap;
     let button = Rect::new(
         snap(cx - ADD_FILES_EMPTY_WIDTH / 2.0),
         y,
         ADD_FILES_EMPTY_WIDTH,
         BUTTON_HEIGHT,
     );
-    y += BUTTON_HEIGHT + EMPTY_STATUS_GAP;
+    y += BUTTON_HEIGHT + status_gap;
     let status = line(y, EMPTY_STATUS);
-    y += EMPTY_STATUS + EMPTY_STATUS_GAP;
+    y += EMPTY_STATUS + status_gap;
     let card = card.zip(card_h).map(|(t, h)| {
         let r = Rect::new(snap(cx - cw / 2.0), y, cw, h);
         let (step_w, more_w) = first_run_widths(layer.w);
         let left = r.x + CARD_PAD;
         let dismiss = Rect::new(
             r.right() - CARD_DISMISS_INSET - CARD_DISMISS.0,
-            r.y + CARD_DISMISS_INSET,
+            r.y + if compact { GRID } else { CARD_DISMISS_INSET },
             CARD_DISMISS.0,
             CARD_DISMISS.1,
         );
-        let title = Rect::new(
-            left,
-            r.y + CARD_PAD,
-            (dismiss.x - left).max(0.0),
-            CARD_TITLE,
-        );
-        let mut sy = title.bottom() + CARD_TITLE_GAP;
+        let title = Rect::new(left, r.y + pad_y, (dismiss.x - left).max(0.0), CARD_TITLE);
+        let mut sy = title.bottom() + title_gap;
         let mut numbers = [Rect::default(); 3];
         let mut steps = [Rect::default(); 3];
         for (k, &h) in t.steps.iter().enumerate() {
             numbers[k] = Rect::new(left, sy, CARD_NUMBER, CARD_NUMBER);
             steps[k] = Rect::new(left + CARD_NUMBER + CARD_NUMBER_GAP, sy, step_w, h);
-            sy += h + CARD_STEP_GAP;
+            sy += h + step_gap;
         }
-        let more = Rect::new(left, steps[2].bottom() + CARD_MORE_GAP, more_w, t.more);
+        let more = Rect::new(left, steps[2].bottom() + more_gap, more_w, t.more);
         FirstRunCard {
             card: r,
             dismiss,
@@ -2153,8 +2173,7 @@ impl InfoShape {
 }
 
 /// What the side pane shows, as far as its geometry goes: which parts it
-/// has, how tall the ones that hold wrapped text are, and how many buttons
-/// it has (the count of its controls that are buttons).
+/// has, how tall its wrapped text is and how wide its buttons are.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InspectorShape {
     /// Nothing selected: the mark in the hero's place, then a title
@@ -2162,14 +2181,13 @@ pub enum InspectorShape {
     Nothing { title_h: f32, hint_h: f32 },
     /// One file nothing has been done to. `what_h` is the height of why it
     /// has nothing to offer, wrapped (0 for a healthy file, which has no
-    /// line there); `facts` the labelled facts; Make smaller's row when
-    /// its `list` of formats and tools. Then its `buttons`, where the
-    /// formats would be: Get, for a file waiting on its helper app.
+    /// line there), followed by the facts, formats, tools and any
+    /// button to get a missing helper app.
     Waiting {
         what_h: f32,
         facts: usize,
         list: PaneList,
-        buttons: usize,
+        helper_width: Option<f32>,
     },
     /// A running job: what it is doing, the percentage in the Title size
     /// when the engine says how far along it is (`figure`), its bar and the
@@ -2189,12 +2207,11 @@ pub enum InspectorShape {
     /// Several files: their kinds under the title, the InfoBar saying why
     /// they share no format (`info`), and their `list`: the formats they
     /// share and the tools or, when they share none, the kinds offered as
-    /// its rows; then its `buttons`: Get, when they all wait on one helper
-    /// app.
+    /// its rows, then a button if they all wait on one helper app.
     Several {
         info: Option<InfoShape>,
         list: PaneList,
-        buttons: usize,
+        helper_width: Option<f32>,
     },
 }
 
@@ -2374,10 +2391,8 @@ pub struct InspectorLayout {
     /// How tall the whole list is, and how far it is scrolled.
     pub list_height: f32,
     pub list_scroll: f32,
-    /// One slot for each of the shape's `buttons`, in reading order, so a
-    /// slot is never drawn as a button that isn't there. A slot that
-    /// doesn't fit across the rect is left out, so a rect narrower than
-    /// the buttons never places a control that sticks out of it.
+    /// The InfoBar actions in reading order or the helper button,
+    /// constrained to the available width.
     pub buttons: Vec<Rect>,
 }
 
@@ -2389,7 +2404,7 @@ impl InspectorLayout {
     }
 }
 
-/// Width of a side pane button outside an InfoBar.
+/// Preferred minimum width of a side pane button outside an InfoBar.
 pub const INSPECTOR_BUTTON_WIDTH: f32 = 96.0;
 
 /// How far a link's hit area runs past the end of its words, so the
@@ -2456,6 +2471,11 @@ pub fn inspector_shape(
             )
         })
         .collect();
+    let helper_width = || {
+        model
+            .label(InspectorControl::GetHelper)
+            .map(|label| button_w(label).max(INSPECTOR_BUTTON_WIDTH))
+    };
     let info = |with_actions: bool| {
         model.bar().map(|bar| {
             let mut actions = [0.0; 4];
@@ -2501,7 +2521,7 @@ pub fn inspector_shape(
             ),
             facts: facts.len(),
             list: PaneList::of(targets, *others, tools.len(), *smaller, *smaller_in_tools),
-            buttons: buttons.len(),
+            helper_width: helper_width(),
         },
         Inspector::Converting { percent, left, .. } => InspectorShape::Converting {
             figure: percent.is_some(),
@@ -2534,7 +2554,7 @@ pub fn inspector_shape(
             } else {
                 PaneList::of(targets, *others, tools.len(), *smaller, *smaller_in_tools)
             },
-            buttons: buttons.len(),
+            helper_width: helper_width(),
         },
     }
 }
@@ -2665,15 +2685,15 @@ fn inspector_stack(
     // the InfoBar, the scrolling list (or a finished file's Make smaller
     // and its formats, laid out whole) and the buttons.
     let none: Option<&InfoShape> = None;
-    let (title_h, heights, fact_count, info, list, (smaller, targets), buttons) = match shape {
+    let (title_h, heights, fact_count, info, list, (smaller, targets), helper_width) = match shape {
         InspectorShape::Nothing { title_h, hint_h } => {
-            (*title_h, vec![*hint_h], 0, none, None, (false, 0), 0)
+            (*title_h, vec![*hint_h], 0, none, None, (false, 0), None)
         }
         InspectorShape::Waiting {
             what_h,
             facts,
             list,
-            buttons,
+            helper_width,
         } => (
             file_title,
             vec![*what_h],
@@ -2681,7 +2701,7 @@ fn inspector_stack(
             none,
             Some(list),
             (false, 0),
-            *buttons,
+            *helper_width,
         ),
         InspectorShape::Converting { figure, left } => {
             let figure_h = if *figure { INSPECTOR_FIGURE } else { 0.0 };
@@ -2693,7 +2713,7 @@ fn inspector_stack(
                 none,
                 None,
                 (false, 0),
-                0,
+                None,
             )
         }
         InspectorShape::Done {
@@ -2707,13 +2727,15 @@ fn inspector_stack(
             Some(info),
             None,
             (*smaller, *again),
-            0,
+            None,
         ),
-        InspectorShape::Failed { info } => (file_title, vec![], 0, Some(info), None, (false, 0), 0),
+        InspectorShape::Failed { info } => {
+            (file_title, vec![], 0, Some(info), None, (false, 0), None)
+        }
         InspectorShape::Several {
             info,
             list,
-            buttons,
+            helper_width,
         } => (
             INSPECTOR_TITLE,
             vec![LINE],
@@ -2721,7 +2743,7 @@ fn inspector_stack(
             info.as_ref(),
             Some(list),
             (false, 0),
-            *buttons,
+            *helper_width,
         ),
     };
 
@@ -2771,7 +2793,7 @@ fn inspector_stack(
         // down to the buttons. It keeps room for a few rows, or the hero
         // and then the facts give way.
         label = s.place(16.0, LABEL);
-        let below = if buttons > 0 {
+        let below = if helper_width.is_some() {
             16.0 + BUTTON_HEIGHT
         } else {
             0.0
@@ -2837,38 +2859,19 @@ fn inspector_stack(
             label = None;
         }
     }
-    // The buttons in a row, as many as fit across the padded width; a
-    // finished or failed file's InfoBar's actions are its buttons.
-    let in_bar = matches!(
+    // Done and Failed use the InfoBar actions. The other panes have
+    // at most one button outside the bar, for a missing helper.
+    let slots = if matches!(
         shape,
         InspectorShape::Done { .. } | InspectorShape::Failed { .. }
-    );
-    let slots: Vec<Rect> = if in_bar {
+    ) {
         bar.as_ref().map(|b| b.actions.clone()).unwrap_or_default()
+    } else if let Some(width) = helper_width {
+        s.place(16.0, BUTTON_HEIGHT)
+            .map(|row| vec![Rect::new(row.x, row.y, width.min(row.w), BUTTON_HEIGHT)])
+            .unwrap_or_default()
     } else {
-        let step = INSPECTOR_BUTTON_WIDTH + 8.0;
-        let across = (0..buttons)
-            .take_while(|&i| i as f32 * step + INSPECTOR_BUTTON_WIDTH <= inner.w)
-            .count();
-        let row = if across > 0 {
-            s.place(16.0, BUTTON_HEIGHT)
-        } else {
-            None
-        };
-        let slots: Vec<Rect> = row
-            .map(|row| {
-                (0..across)
-                    .map(|i| {
-                        let x = row.x + i as f32 * step;
-                        Rect::new(x, row.y, INSPECTOR_BUTTON_WIDTH, BUTTON_HEIGHT)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if slots.len() < buttons {
-            s.fits = false;
-        }
-        slots
+        vec![]
     };
 
     let layout = InspectorLayout {
@@ -4639,7 +4642,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_layer_loses_the_k_first_then_starts_at_the_top() {
+    fn a_short_layer_loses_the_k_then_tightens_the_vertical_gaps() {
         // Tall enough for it all: the K shows.
         let tall = content_layer(1100.0, 720.0, 48.0);
         assert!(empty_state(&tall, Some(WRAPPED)).mark.is_some());
@@ -4654,19 +4657,30 @@ mod tests {
         let c = e.card.unwrap();
         let (above, below) = (e.headline.y - default.y, default.bottom() - c.card.bottom());
         assert!((above - below).abs() <= 2.0 * GRID, "{above} {below}");
-        // Shorter still: the group starts at the top, and the card runs on
-        // past the layer's bottom.
-        let short = content_layer(480.0, 360.0, 48.0);
-        let e = empty_state(&short, Some(WRAPPED));
-        assert!(e.mark.is_none());
-        assert_eq!(e.headline.y, short.y + EMPTY_PAD);
-        assert!(e.card.unwrap().card.bottom() > short.bottom());
-        // At 200% Text size the window's smallest is the same in layout
-        // units: the same holds.
-        let zoom = text_zoom(2.0, min_window(2.0));
-        let (w, h) = (min_window(2.0).0 / zoom, min_window(2.0).1 / zoom);
-        let e = empty_state(&content_layer(w, h, 48.0), Some(WRAPPED));
-        assert!(e.headline.y >= 48.0 && e.mark.is_none());
+        // At the narrowest width even the last line can wrap. Check
+        // the whole group at and above the minimum, including text zoom.
+        let wrapped = CardText {
+            more: 32.0,
+            ..WRAPPED
+        };
+        for scale in [1.0, 1.5, 2.0] {
+            let size = min_window(scale);
+            let zoom = text_zoom(scale, size);
+            for extra in 0..=120 {
+                let layer = content_layer(size.0 / zoom, size.1 / zoom + extra as f32, TITLE_BAR);
+                let e = empty_state(&layer, Some(wrapped));
+                let c = e.card.unwrap();
+                assert!(e.mark.is_none());
+                assert!(e.headline.y >= layer.y);
+                assert!(e.body.bottom() <= e.button.y);
+                assert!(e.button.bottom() <= e.status.y);
+                assert!(e.status.bottom() <= c.card.y);
+                assert!(c.dismiss.bottom() <= c.steps[0].y);
+                assert!(c.steps[2].bottom() < c.more.y);
+                assert!(c.more.bottom() < c.card.bottom());
+                assert!(c.card.bottom() <= layer.bottom(), "{layer:?} {c:?}");
+            }
+        }
     }
 
     #[test]
@@ -5082,6 +5096,32 @@ mod tests {
     }
 
     #[test]
+    fn helper_button_uses_the_label_width_within_the_pane() {
+        let model = Inspector::Waiting {
+            tools: vec![],
+            smaller_in_tools: false,
+            others: 0,
+            row: 0,
+            facts: vec![],
+            targets: vec![],
+            helper: Some("Get Media Feature Pack"),
+            reason: None,
+            smaller: false,
+        };
+        let bounds = |pane, width| {
+            let shape = inspector_shape(&model, "", &|_, _| 0.0, &|label| {
+                assert_eq!(label, "Get Media Feature Pack");
+                width
+            });
+            inspector_layout(&Rect::new(0.0, 0.0, pane, 620.0), &shape).buttons[0]
+        };
+        assert_eq!(bounds(360.0, 184.0).w, 184.0);
+        assert_eq!(bounds(360.0, 70.0).w, INSPECTOR_BUTTON_WIDTH);
+        let narrow = bounds(160.0, 184.0);
+        assert!(narrow.w > 0.0 && narrow.x + narrow.w <= 160.0);
+    }
+
+    #[test]
     fn a_healthy_file_has_no_kind_line_and_a_reason_keeps_the_slot() {
         // nothing under the file's name for a healthy file; the line
         // is there only for a reason.
@@ -5125,7 +5165,7 @@ mod tests {
                     targets: 5,
                     ..PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
             // A file waiting on its helper app: Get where its formats
             // would be.
@@ -5133,7 +5173,7 @@ mod tests {
                 what_h: 32.0,
                 facts: 4,
                 list: PaneList::default(),
-                buttons: 1,
+                helper_width: Some(crate::layout::INSPECTOR_BUTTON_WIDTH),
             },
             InspectorShape::Converting {
                 figure: true,
@@ -5156,7 +5196,7 @@ mod tests {
                     targets: 5,
                     ..PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
             InspectorShape::Several {
                 info: Some(InfoShape {
@@ -5167,7 +5207,7 @@ mod tests {
                     targets: 2,
                     ..PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
         ]
     }
@@ -5241,7 +5281,7 @@ mod tests {
                 smaller_in_tools: false,
                 tools: 4,
             },
-            buttons: 0,
+            helper_width: None,
         };
         let l = inspector_layout(&r, &shape);
         let view = l.list.expect("the list");
@@ -5354,7 +5394,7 @@ mod tests {
                 targets: 2,
                 ..crate::layout::PaneList::default()
             },
-            buttons: 0,
+            helper_width: None,
         };
         let one = inspector_layout(&r, &shape);
         assert_eq!(one.title.h, INSPECTOR_TITLE);
@@ -5407,7 +5447,7 @@ mod tests {
                     targets: 0,
                     ..crate::layout::PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
         );
         assert_eq!(l.facts.len(), 4);
@@ -5564,7 +5604,7 @@ mod tests {
                     targets: 5,
                     ..crate::layout::PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
         );
         assert!(without.smaller.is_none());

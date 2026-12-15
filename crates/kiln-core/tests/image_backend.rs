@@ -863,7 +863,11 @@ fn without_ffmpeg(dir: &Path) -> Options {
 /// printed when this PC has no decoder for it.
 fn through_windows(test: &str, input: &Path, to: &str) -> Option<PathBuf> {
     let dir = input.parent().unwrap();
-    match Kiln::new().convert(input, to, &without_ffmpeg(dir)) {
+    windows_result(test, Kiln::new().convert(input, to, &without_ffmpeg(dir)))
+}
+
+fn windows_result(test: &str, result: Result<PathBuf, Error>) -> Option<PathBuf> {
+    match result {
         Ok(out) => Some(out),
         Err(Error::NeedsExtension { message, .. }) => {
             eprintln!("{test}: skipped, Windows has no decoder here ({message})");
@@ -1075,7 +1079,7 @@ fn a_transparent_avif_keeps_its_alpha_in_a_png() {
 }
 
 #[test]
-fn a_grid_heic_or_avif_is_read_whole_through_windows() {
+fn a_grid_heic_or_avif_is_read_whole() {
     for name in ["sample.heic", "sample.avif"] {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join(format!("grid-{name}"));
@@ -1085,8 +1089,25 @@ fn a_grid_heic_or_avif_is_read_whole_through_windows() {
             ..pictures::Heif::new(&sample)
         });
         fs::write(&input, file).unwrap();
-        let Some(out) = through_windows("grid", &input, "png") else {
-            continue;
+        // The AV1 extension can read the single AVIF above yet reject the
+        // same picture tiled (MF_E_INVALID_FILE_FORMAT). In that case
+        // exercise Kiln's normal fallback and still require both tiles.
+        let result = Kiln::new().convert(&input, "png", &without_ffmpeg(dir.path()));
+        let out = match result {
+            Err(Error::Decode { reason, .. })
+                if name == "sample.avif" && reason.contains("0xC00D3E8C") =>
+            {
+                assert_eq!(files_in(dir.path()), ["grid-sample.avif"]);
+                Kiln::new()
+                    .convert(&input, "png", &Options::default())
+                    .unwrap()
+            }
+            other => {
+                let Some(out) = windows_result("grid", other) else {
+                    continue;
+                };
+                out
+            }
         };
         let img = image::open(&out).unwrap().to_rgb8();
         assert_eq!(img.dimensions(), (128, 48), "{name}");

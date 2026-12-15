@@ -17,10 +17,13 @@ From a terminal, kiln.exe does the same work, for example:
 
 Helper apps
 -----------
-FFmpeg comes with Kiln, in the ffmpeg folder. Documents, office files and
-e-books need a free helper app: Pandoc for documents, LibreOffice for office
-files, spreadsheets and slides, and Calibre for MOBI and AZW3. A file that
-needs one says which, and Settings > Helper apps can install or find it.
+FFmpeg comes with Kiln. You can convert common documents and spreadsheets,
+including DOCX and XLSX to PDF, without installing anything else.
+
+Some formats need a free helper app. Pandoc handles extra markup formats
+and creates slides from documents. LibreOffice handles slides, DOC files
+and writing XLS. Calibre writes MOBI and reads and writes AZW3. Kiln tells
+you which app a file needs. Find it in Settings > Helper apps.
 
 Where Kiln keeps things
 -----------------------

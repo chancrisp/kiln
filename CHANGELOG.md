@@ -23,7 +23,8 @@ The first version.
   already in a format left alone; several kinds are picked one kind at a
   time.
 - **Make smaller**, which saves a video, photo or PDF in the same format at or
-  under a size you pick, with an estimate before it starts.
+  under a size you pick, with an estimate before it starts. Video presets
+  are 10, 18 and 50 MB. You can also enter a custom size.
 - Tools: Resize, Remove location data, Remove borders, Remove black bars,
   Remove silence at the ends, Remove black at the ends, Cut in half, Save each
   page as a PDF, and Merge.
@@ -34,7 +35,8 @@ The first version.
 - New files saved next to the original by default, or in a folder you choose,
   with **Show in folder** on the row.
 - Ways in: drop files, **Add files**, paste files copied in File Explorer, and
-  Open with and Send to from File Explorer.
+  Open with and Send to from File Explorer. The MSI also adds a Convert to
+  submenu to the classic File Explorer menu for supported files.
 - The drag-wheel, off by default: pick a format while dragging a file anywhere
   in Windows.
 - The `kiln` command line, with `convert`, `tool` and `suggest`.

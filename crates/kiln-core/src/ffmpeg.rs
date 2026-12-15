@@ -223,7 +223,7 @@ fn still(req: &Request<'_>, ctx: &mut Context<'_>) -> Result<()> {
     let mut args: Vec<OsString> = vec!["-map_metadata".into(), "-1".into()];
     match req.to.ext.as_str() {
         "png" => {
-            args.extend(png_args(req.options, ctx, req.input, &req.from.ext, scale)?);
+            args.extend(png_args(None, scale));
         }
         "avif" | "jxl" => {
             let transparent = raster::decode(req.input, &req.from.ext)
@@ -260,33 +260,98 @@ fn still(req: &Request<'_>, ctx: &mut Context<'_>) -> Result<()> {
     encode_one(req, ctx, &args)
 }
 
-/// The arguments that write one still picture of `input`, an `from` file,
-/// as a PNG, scaled by the filter `scale` if one is given. An AVIF with
-/// transparency carries it as a second picture, which is merged back in.
-/// Whether it has one is read from the file's own boxes: the tiles of a
-/// grid are extra pictures too, and FFmpeg puts a grid together itself.
-fn png_args(
+/// FFmpeg 7 can output just the first tile of a HEIF grid. Reconstruct
+/// the primary group using FFprobe's stream indexes and tile positions.
+/// Only numeric values from the probe may enter the filter expression.
+fn grid_filter(lines: &[String], primary: u32) -> Option<String> {
+    let [id, kind, count, left, top, width, height, offsets @ ..] = lines else {
+        return None;
+    };
+    let id = u32::from_str_radix(id.strip_prefix("0x")?, 16).ok()?;
+    let count: usize = count.parse().ok()?;
+    // Bound the graph size for the Windows command line and reject
+    // incomplete groups instead of returning just the first tile.
+    if id != primary
+        || kind != "Tile Grid"
+        || !(1..=256).contains(&count)
+        || offsets.len() != count * 3
+    {
+        return None;
+    }
+    let number = |value: &str| value.parse::<u16>().ok();
+    let (left, top) = (number(left)?, number(top)?);
+    let (w, h) = (number(width)?, number(height)?);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut inputs = String::new();
+    let mut layout = Vec::new();
+    for tile in offsets.chunks_exact(3) {
+        let (index, x, y) = (number(&tile[0])?, number(&tile[1])?, number(&tile[2])?);
+        inputs.push_str(&format!("[0:{index}]"));
+        layout.push(format!("{x}_{y}"));
+    }
+    if count > 1 {
+        inputs.push_str(&format!(
+            "xstack=inputs={count}:layout={},",
+            layout.join("|")
+        ));
+    }
+    Some(format!("{inputs}crop={w}:{h}:{left}:{top}:exact=1"))
+}
+
+/// The main HEIF picture can span several streams. A grid has a
+/// position for each tile. An AVIF can also have a second, alpha image.
+fn heif_filter(
     opts: &Options,
     ctx: &mut Context<'_>,
     input: &Path,
     from: &str,
-    scale: Option<String>,
-) -> Result<Vec<OsString>> {
+    extras: &crate::heif::Extras,
+) -> Result<Option<String>> {
+    if let Some(primary) = extras.grid {
+        if !installed(opts) {
+            return Err(Error::EngineMissing { engine: ENGINE });
+        }
+        let fields = concat!(
+            "stream_group=id,type:",
+            "stream_group_component=nb_tiles,horizontal_offset,vertical_offset,width,height:",
+            "subcomponent=stream_index,tile_horizontal_offset,tile_vertical_offset"
+        );
+        let lines = probe(opts, ctx, input, fields)?;
+        let grid = grid_filter(&lines, primary)
+            .filter(|_| !extras.alpha)
+            .ok_or_else(|| Error::Decode {
+                path: input.to_path_buf(),
+                reason: "Kiln couldn't assemble the whole picture from its tiles.".to_owned(),
+            })?;
+        return Ok(Some(grid));
+    }
+    if from == "avif"
+        && extras.alpha
+        && probe_lines(opts, ctx, input, Some("v"), "stream=index")?.len() == 2
+    {
+        return Ok(Some("[0:v:0][0:v:1]alphamerge".to_owned()));
+    }
+    Ok(None)
+}
+
+/// Join the image streams before applying any turn or scaling.
+fn png_args(combine: Option<String>, filter: Option<String>) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
-    let alpha = from == "avif" && crate::heif::extras(input).alpha && {
-        let pictures = probe_lines(opts, ctx, input, Some("v"), "stream=index")?;
-        pictures.len() == 2
-    };
-    if alpha {
-        let scale = scale.map(|s| format!(",{s}")).unwrap_or_default();
+    if let Some(mut graph) = combine {
+        if let Some(filter) = filter {
+            graph.push(',');
+            graph.push_str(&filter);
+        }
         args.push("-filter_complex".into());
-        args.push(format!("[0:v:0][0:v:1]alphamerge{scale}[out]").into());
+        args.push(format!("{graph}[out]").into());
         args.extend(["-map", "[out]"].map(OsString::from));
-    } else if let Some(s) = scale {
+    } else if let Some(s) = filter {
         args.extend(["-vf".into(), OsString::from(s)]);
     }
     args.extend(["-frames:v", "1", "-update", "1"].map(OsString::from));
-    Ok(args)
+    args
 }
 
 /// The HEIC, AVIF or JPG at `input` (of type `from`) as a full-size PNG at
@@ -305,12 +370,28 @@ pub(crate) fn decode_to_png(
         progress: &mut |_| {},
         cancel,
     };
-    let args = png_args(opts, &mut ctx, input, from, None)?;
+    // Some FFmpeg versions ignore irot, others turn the picture for us.
+    // Apply an explicit turn once, after joining the tiles.
+    let (combine, turn) = if matches!(from, "heic" | "avif") {
+        let extras = crate::heif::extras(input);
+        let turn = match extras.turns {
+            1 => Some("transpose=cclock"),
+            2 => Some("hflip,vflip"),
+            3 => Some("transpose=clock"),
+            _ => None,
+        };
+        (heif_filter(opts, &mut ctx, input, from, &extras)?, turn)
+    } else {
+        (None, None)
+    };
+    let args = png_args(combine, turn.map(String::from));
     // A JPG is left as stored: its caller turns it as its Exif asks, as
     // Kiln's own reader does, whatever this FFmpeg would do with it. One
     // that is damaged fails, rather than having what can't be read filled
     // in and saved as if it were whole.
-    let pre_input: Vec<OsString> = if from == "jpg" {
+    let pre_input: Vec<OsString> = if turn.is_some() {
+        vec!["-noautorotate".into()]
+    } else if from == "jpg" {
         ["-noautorotate", "-err_detect", "explode"]
             .map(OsString::from)
             .to_vec()
@@ -870,6 +951,34 @@ fn encoders(opts: &Options, ctx: &mut Context<'_>) -> Result<Arc<Encoders>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_group_needs_every_offset_and_the_primary_item() {
+        let mut lines = strings(&[
+            "0x1",
+            "Tile Grid",
+            "2",
+            "0",
+            "0",
+            "128",
+            "48",
+            "0",
+            "0",
+            "0",
+            "1",
+            "64",
+            "0",
+        ]);
+        assert_eq!(
+            grid_filter(&lines, 1).as_deref(),
+            Some("[0:0][0:1]xstack=inputs=2:layout=0_0|64_0,crop=128:48:0:0:exact=1")
+        );
+        assert_eq!(grid_filter(&lines, 2), None);
+        lines[11] = "64,scale=1".into();
+        assert_eq!(grid_filter(&lines, 1), None);
+        lines.truncate(10);
+        assert_eq!(grid_filter(&lines, 1), None);
+    }
 
     fn strings(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

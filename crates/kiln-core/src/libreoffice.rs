@@ -543,17 +543,25 @@ mod tests {
             .join("job");
         fs::create_dir_all(&long).unwrap();
         assert!(long.as_os_str().len() > 110);
-        let profile = make_profile(&long).unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let profile = Profile::make(&long, Some(local.path())).unwrap();
+        let profile = profile.dir();
         assert!(profile
             .join("user")
             .join("registrymodifications.xcu")
             .is_file());
-        // The same folder, by its short name where the drive has them.
-        assert!(profile.as_os_str().len() < long.as_os_str().len());
-        let short = short_path(&long);
-        if short != long {
-            assert!(profile.as_os_str().len() <= short.as_os_str().len() + 3);
-        }
+        // Drives without short names need the same local fallback the job uses.
+        assert!(profile.as_os_str().len() <= PROFILE_ROOT_MAX);
+        let in_job = short_path(&long).join("lo");
+        let expected = if in_job.as_os_str().len() <= PROFILE_ROOT_MAX {
+            in_job
+        } else {
+            local.path().join("Kiln/lo/job")
+        };
+        assert_eq!(
+            fs::canonicalize(profile).unwrap(),
+            fs::canonicalize(expected).unwrap()
+        );
     }
 
     #[test]

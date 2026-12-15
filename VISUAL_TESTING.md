@@ -11,10 +11,9 @@ Check every item in **dark, light and a contrast theme**, at **100%, 125% and
 scales, drag the window between them as well. Set Text size (Settings >
 Accessibility > Text size) to 150% once and look at every surface again.
 
-A fresh settings file saves each result next to its original. A step that needs
-a result waiting in Kiln ("Converted, not saved yet", **Save**, **Save all**)
-says so: turn **Keep results in Kiln until I save them** on in Settings > Saving
-first, and off afterwards.
+A fresh settings file saves each result next to its original. Use copies of
+test files. Run recovery checks with the test build and isolated folders as in
+the recovery tests below.
 
 ## Window and title bar
 
@@ -32,9 +31,9 @@ first, and off afterwards.
 ## The empty window
 
 - [ ] The content layer holds the K, "Drop files to convert", "Photos, videos, sound, documents and e-books." and **Add files** in the accent.
-- [ ] With a fresh settings file, a "How it works" card sits under them with its three numbered steps and the right-click line, **Add files**, **Make smaller**, **Show in folder** and **Open with** in semibold. With **Keep results in Kiln until I save them** on, step 3 reads "The new file waits in Kiln until you save it."
+- [ ] With a fresh settings file, a "How it works" card sits under them with its three numbered steps and the right-click line, **Add files**, **Make smaller**, **Show in folder** and **Open with** in semibold.
 - [ ] **Dismiss** takes the card away for good. Help's **Show first-run help** brings it back.
-- [ ] Where the window is too short for everything, the K goes first; nothing overlaps.
+- [ ] Resize down to the minimum window. The K goes first, then gaps tighten. All three steps and the final right-click line fit, including with 150% text. Dismiss stays clear of step 1.
 - [ ] Dragging files over the empty window shows a dashed accent outline inside the layer.
 - [ ] **Add files** and Ctrl+O open the Windows Open dialog. Ctrl+V adds files copied in File Explorer.
 
@@ -45,9 +44,9 @@ first, and off afterwards.
 - [ ] A converting row reads `Converting to MP4` over a progress bar with its percentage and **Cancel** at the right. A bar with no percentage runs across and back to the start again; with Animation effects off it stands still in the middle.
 - [ ] A finished row has a checkmark, `Saved as name.mp4 · 31 MB → 9.6 MB, 69% smaller` and **Show in folder**.
 - [ ] A failed row says what happened in one line, has **Show details**, and **Retry** only where trying again can help. Hovering a line cut short shows it whole.
-- [ ] The footer reads `Working on 1 file.` or `Working on 3 files.` while files convert, and has **Add files**, **Save all (n)** while results wait, **Clear list** and **Convert…** in the accent (`Convert 5 files…` with several selected). It always opens the list of formats and tools, with the pane showing or folded, and never converts by itself. Enter on the list does the same. A result or an alert goes after five seconds or at the next selection change.
-- [ ] The right-click menu, the Menu key and Shift+F10 open a Fluent menu in the window: **Convert to…**, **Tools…** or **Make smaller**, **Save…**, **Open**, **Cancel**, **Retry**, **Show in folder**, **Copy path**, **Remove from list**. Up, Down, Home, End, Enter and Esc work, and a click off it closes it.
-- [ ] Files of kinds that share no format give an InfoBar at the top of the list: `3 files added. They don't share a format, so pick one file or one kind at a time.` It is in the Tab order, its Dismiss works from the keyboard, and Narrator reads it as it shows.
+- [ ] The footer shows the working file count during conversion, **Add files** and **Clear list**. With the pane folded, **Convert…** opens the formats and tools without converting until a format is chosen. With the pane visible, Enter moves focus to its formats.
+- [ ] The right-click menu, the Menu key and Shift+F10 open a Fluent menu in the window: **Convert to…**, **Tools…** or **Make smaller**, **Open**, **Cancel**, **Retry**, **Show in folder**, **Copy path**, **Remove from list**. Up, Down, Home, End, Enter and Esc work, and a click off it closes it.
+- [ ] Select a photo and a video together. The side pane offers to select the photo or the video. Check both choices from the keyboard.
 - [ ] A file in a format that is already the target reads `Already JPG`; one that can't become it reads `Can't become WEBP`.
 
 ## The side pane
@@ -55,14 +54,14 @@ first, and off afterwards.
 - [ ] In a window 760 DIPs wide or more, the side pane is beside the list, 320 to 400 DIPs wide as the window widens; narrower, it folds away.
 - [ ] One file: its picture, name in Subtitle, what it is, its size and folder, then **Convert to** and one list that fills the rest of the pane: the suggestion first and outlined, the common formats, **Other formats**, then **Tools** (Make smaller first there unless it is the suggestion), each format with what it is for and its estimate. It scrolls with the wheel and the keys, with a divider where it is cut; formats with settings have a gear **Options** button at the row's right edge. At 880×600 the picture goes first, then the facts, and at least three rows stay.
 - [ ] Converting: the percentage in Title, a progress bar, `About 40 sec left` and **Cancel**.
-- [ ] Finished: a success InfoBar (`Saved`, or `Converted, not saved yet`) with **Show in folder** or **Save**, and **Open**, then **Convert again**.
+- [ ] After a conversion succeeds, check the saved file name, **Show in folder**, **Open** and **Convert again**.
 - [ ] Failed: the picture, the name, then a critical InfoBar with what happened, **Retry** where it can help and **Show details** (Remove from list is in the row menu and on Delete).
 - [ ] A long file name takes a second line of the title. Facts are 20 DIPs apart with their values in one column. Format codes are in one style (14 DIPs, Semibold, tracked) with what each is for starting in one column. Two files' and three files' pictures stand in the same block, 12 DIPs in from each side.
 
 ## A drop and the list of formats
 
 - [ ] A plain drop of files lists them and selects the new ones, with their formats in the side pane; nothing opens over them. A drop of a file already listed selects it. UI Automation says `Added 2 files`, and the footer shows `Added 2 files.` for three seconds before `2 selected`.
-- [ ] With LibreOffice missing, a DOCX's pane lists PDF greyed after the other formats, its words `Needs LibreOffice`; a click and the keys pass it by, Narrator reads it as unavailable, and **Get LibreOffice** under the list opens its download page. With LibreOffice there, PDF is an ordinary row.
+- [ ] Without LibreOffice, a PPTX shows PDF as unavailable with **Needs LibreOffice** and offers **Get LibreOffice**. Confirm the keyboard skips the disabled action and the screen reader identifies it as unavailable. DOCX and XLSX still convert to PDF. With LibreOffice installed, check that PPTX to PDF is enabled.
 - [ ] A JPG, a PNG and a HEIC selected: only formats all three can become; the PNG row says `1 file is already PNG`, and converting to PNG leaves the PNG alone. A photo and a video selected: `Select one kind to convert` over `Select the photo` and `Select the video`, filling the pane.
 - [ ] With the side pane showing, the footer has no Convert button. Narrower than 760 DIPs, with the pane folded, it has **Convert…**, whatever is suggested.
 - [ ] With the pane showing, Enter, Ctrl+Enter and the row menu's **Convert to…** and **Tools…** put the keyboard on the pane's list (its first format, or its first tool). With the pane folded, the footer's **Convert…**, the row menu's **Convert to…** and **Tools…**, and Ctrl+Enter open one list, 360 DIPs wide, to the left of the pane, never over it, with each kind's formats under its heading (**Photos**, **Video**, **Sound**), each with what it is for over at most two lines, then the tools with their glyphs (**Remove location data** has a map pin). Its height is a whole number of rows with a scroll indicator showing at rest where it goes on, and **Options for JPG…** (the code of the lit format, else the suggested one, else the first with settings; the row is left out when no format has any) stays at the bottom under a rule and always opens that format's options. Up, Down, Enter, Esc and Left work in it, and the mouse wheel scrolls it. The code column and the words match the side pane's rows.
@@ -81,9 +80,9 @@ first, and off afterwards.
 
 Every dialog fades in and settles over 250 ms (at once with Animation effects off), over a 30% shade, with its action band at the foot.
 
-- [ ] **Closing with results held** asks `Save before closing?`, `1 converted file isn't saved yet.`, with **Save all**, **Discard** and **Cancel**. The keyboard starts on Save all; Tab and Shift+Tab go round the buttons; Esc is Cancel, which keeps everything.
+- [ ] Close a dialog with Esc. Check that Tab and Shift+Tab cycle inside the dialog and focus returns to the control that opened it.
 - [ ] **Closing while files convert** asks `Stop converting and close?` with **Keep converting** and **Close**.
-- [ ] **Make smaller**: `clip.mp4 · 31 MB. Keeps MP4.`, Max size as radio buttons with the presets for the kind (video 10, 25 and 50 MB; photos 500 KB, 1 and 2 MB; PDF 1, 5 and 10 MB) and **Custom**; a preset at or above the file's size is disabled and says `already smaller`. The estimate card reads `Working out the size…`, then `About 9.6 MB`, what becomes of the picture and where the file goes. A size it can't reach says `Can't get this under 5 MB.` and Make smaller waits. **More options** opens and closes with its chevron.
+- [ ] **Make smaller**: `clip.mp4 · 31 MB. Keeps MP4.`, Max size as radio buttons with the presets for the kind (video 10, 18 and 50 MB; photos 500 KB, 1 and 2 MB; PDF 1, 5 and 10 MB) and **Custom**; a preset at or above the file's size is disabled and says `already smaller`. The estimate card reads `Working out the size…`, then `About 9.6 MB`, what becomes of the picture and where the file goes. A size it can't reach says `Can't get this under 5 MB.` and Make smaller waits. **More options** opens and closes with its chevron.
 - [ ] **Resize**: `The long side of the picture.`, 3840, 2560, 1920 and 1280 px and Custom.
 - [ ] **A conversion's options**: `Convert to MP4`, the format and the file, what the conversion leaves out, Quality as **Small**, **High** and **Best** radio buttons (video adds **Original (no re-encode)**), the size it would come to as one line (`About 1.1 MB`), and **More options**, whose **Quality** drop-down lists every step: the only place `q5`, `V2` or `kbps` show. The arrow keys move between the radios and pick as they go; Tab treats them as one stop; Narrator reads each as a selection item.
 - [ ] **Details**: the helper's lines in Cascadia Mono in a card that scrolls, **Copy** and **Close**.
@@ -95,7 +94,7 @@ Every dialog fades in and settles over 250 ms (at once with Animation effects of
 
 - [ ] Settings (Ctrl+, or the title bar) is one page of cards under the title bar, with **Back** in the title bar; Esc or Back closes it.
 - [ ] Sections in order: Appearance, Saving, Quality, Drag-wheel, Helper apps, About. The page scrolls; a card too narrow for its words puts its control under them.
-- [ ] **Where new files go**: **A folder I choose…** opens a folder picker, and Cancel there keeps **Next to the original**. With a folder chosen, a conversion lands there under a free name. Rename that folder away: the next result stays in Kiln and its row says `Kiln can't save in Converted, so it's kept here until you save it.`, and the card says `Not found at` and the folder.
+- [ ] Under **Where new files go**, cancel the folder picker and confirm the previous choice remains. With a folder chosen, check a conversion saves there under a free name. If that folder is unavailable, verify the row identifies the fallback in Documents. If neither destination works, check recovery on restart.
 - [ ] **Helper apps**: FFmpeg reads `Included` with **Use another copy…**; LibreOffice, Pandoc and Calibre read `Found` with where, or `Not found` with **Get it** and **Choose…**; a helper chosen by hand has **Reset**.
 - [ ] **About**: the version with **Check for updates**, and **Licences and third-party notices** with **Open**, which opens them in Notepad.
 - [ ] Tab goes through every control in order, with Back between the last and the first.
@@ -122,16 +121,18 @@ Every dialog fades in and settles over 250 ms (at once with Animation effects of
 
 On a PC with nothing installed but Kiln (Windows Sandbox or a fresh VM, the portable ZIP):
 
-- [ ] HEIC to JPG, with Microsoft's HEIF Image and HEVC Video Extensions; without them, the row names both.
+- [ ] Convert HEIC to JPG with Windows image extensions and again without them, using bundled FFmpeg as the fallback.
 - [ ] Video Make smaller, photo Make smaller and Resize, Remove location data, PDF Make smaller.
+- [ ] Open a 1080p MP4 larger than 50 MB. In **Make smaller**, select **10 MB**. Check that the estimate shows 720p or the equivalent dimensions. If the estimate reaches the limit, the card and its accessible text should both say `Up to 10 MB`. For a successful conversion, verify that the saved video has at most 10,000,000 bytes and retains the duration and audio. Repeat with **More options > Largest video size > Keep**. If the encoder cannot reach the limit, verify that Kiln explains why and leaves no partial copy.
 - [ ] WebM to MP4 with the FFmpeg that comes with Kiln.
-- [ ] DOCX to PDF says it needs LibreOffice.
+- [ ] Convert a DOCX and an XLSX to PDF without LibreOffice. Open each PDF and check the text and page layout.
+- [ ] A PPTX without LibreOffice names the missing helper and offers **Get LibreOffice**.
 
 ## Video extensions
 
 Use a PC without the extension, with FFmpeg hidden from Kiln (Settings > Helper apps > Use another copy… pointed at a missing file). A debug build run with `KILN_HIDE_HEVC` set stands in for a PC without the HEVC extension.
 
-- [ ] An HEVC MP4 reads `Needs Microsoft's HEVC Video Extensions to re-encode HEVC video.` and keeps its Convert; **Get it** in the side pane opens the extension's page in the Microsoft Store.
+- [ ] An HEVC MP4 reads `Needs Microsoft's HEVC Video Extensions to re-encode HEVC video.` and keeps its Convert; **Get HEVC extension** in the side pane opens the extension's page in the Microsoft Store.
 - [ ] Converting it with nothing changed copies it; a change that re-encodes fails with `Needs Microsoft's HEVC Video Extensions to read HEVC video.` and **Get it**.
 - [ ] After the extension is installed, switch back to Kiln: the row says what the file is, without a restart.
 - [ ] With FFmpeg available, the same file shows no extension line and converts through FFmpeg.
@@ -140,31 +141,30 @@ Use a PC without the extension, with FFmpeg hidden from Kiln (Settings > Helper 
 
 Use an N edition of Windows without the pack, or a debug build run with `KILN_HIDE_MF` set.
 
-- [ ] A WMA or AC3 file reads `Needs Windows' Media Feature Pack, which isn't installed.` with **Get Media Feature Pack**, which opens Settings on Optional features.
+- [ ] A WMA or AC3 file reads `Needs Windows' Media Feature Pack, which isn't installed.` with **Get Media Feature Pack**, which opens Settings on Optional features. Check that the full button label fits in the side pane at normal and enlarged text sizes, including in high contrast.
 - [ ] After the pack is added, switch back to Kiln: the row lists every format again, without a restart.
 
 ## App icon
 
 - [ ] Explorer, the taskbar and Alt+Tab show the K seal at 256 and 48 px and the flat K at 32 and 16 px. The title bar's K is the 16-DIP jade tile.
 
-## Results on two drives
+## Recovery across drives
 
-Needs a second local drive, here called D:. Start Kiln from a console where `APPDATA` and `LOCALAPPDATA` are set to scratch folders, turn **Keep results in Kiln until I save them** on, and show hidden files in Explorer.
+Use the isolated local and mounted folders in the multi-drive case in
+[recovery.rs](crates/kiln-app/tests/recovery.rs). Leave a result for each
+drive with a recorded original folder. Put an existing file of the same name
+in one destination before launching Kiln.
 
-- [ ] **Held on the source's drive.** Convert `clip.mp4` (a few hundred MB) and `photo.png` from D: and `snap.png` from C:. D: now has a hidden `.kiln-held` folder holding the first two; the third is in `%LOCALAPPDATA%\Kiln\held`.
-- [ ] **Same drive.** Save `photo.png`'s result to another folder on D: with Ctrl+S. It is there at once.
-- [ ] **Across drives, cancelled.** Save `clip.mp4`'s result to a folder on C:. Its row reads `Saving…` with a climbing percentage; cancel it. The row is held again and no partial file is left.
-- [ ] **Across drives, finished.** Save it again and let it end: the file is on C:, and the held copy on D: is gone.
-- [ ] **Quit.** With results still held on D:, close and choose **Discard**. D: no longer has a `.kiln-held` folder.
+- [ ] Both results are saved automatically. The existing file is unchanged and the newly saved copy has a free name.
+- [ ] One InfoBar announces the recovered count. Tab reaches Dismiss and the keyboard closes the bar.
+- [ ] If both the destination and the fallback are unavailable, the result stays in Kiln for a later start. Check that interrupting recovery leaves all undelivered results available at the next start.
 
 ## Logs, crashes and recovery
 
 `crates/kiln-app/tests/crash.rs` and `recovery.rs` drive these without looking at them. This is for how they read and look. Use scratch `APPDATA` and `LOCALAPPDATA` as above.
 
 - [ ] **The log.** A failed conversion leaves a line in `%LOCALAPPDATA%\Kiln\logs\kiln.log` with the time, the input, the target and the message.
-- [ ] **The recovery prompt.** Leave two results held and end Kiln in Task Manager. Start it: the dialog reads `2 converted files from last time weren't saved.` with **Save next to the originals**, **Save to a folder…**, **Discard** and **Cancel**. Cancel and Esc keep them for the next start.
-- [ ] **Save next to the originals** puts each beside its original under a free name, and the footer reads `Saved 2 files from last time.`
-- [ ] **After a crash** the logs folder has `crash-<date>-<time>-<process>.txt`, and the next start offers the held results.
+- [ ] **After a crash** the logs folder has `crash-<date>-<time>-<process>.txt`, and the next start tries to save the remaining results.
 
 ## Capture scripts
 

@@ -135,9 +135,8 @@ Help (<kbd>F1</kbd>) has **Show first-run help** to bring the card back.
 ### Picking a format
 
 Files dropped on the window, added with **Add files**, pasted or opened with
-Kiln are listed and selected, and nothing opens over them. Files of several
-kinds are listed too, and an InfoBar says why: pick one file or one kind at a
-time.
+Kiln are listed and selected, and nothing opens over them. For files of several
+kinds, select one file or use the side pane to select one kind at a time.
 
 - **The side pane** lists everything the selected files can become, in one list that fills the pane and scrolls: Kiln's suggestion first and outlined, the common formats for the kind, the rest under **Other formats**, then **Tools**. Each format has an estimate where Kiln has one for all of them. One click on a row converts. The file's own format is left out.
 - **Options** on a format's row opens its options dialog first. Formats with nothing to set have no button.
@@ -152,13 +151,20 @@ time.
 **Make smaller** is in the side pane, the list of tools and the right-click menu
 for MP4, MOV, M4V, MKV, JPG, PNG, WEBP and PDF. It opens a dialog:
 
-- **Max size** as a few sizes for the kind of file (video 10, 25 and 50 MB; photos 500 KB, 1 and 2 MB; PDF 1, 5 and 10 MB) or **Custom**. A size the file is already under is greyed out and says `Already smaller than this`.
-- **An estimate** of the result, and what becomes of the picture.
+- **Max size** as a few sizes for the kind of file (video 10, 18 and 50 MB; photos 500 KB, 1 and 2 MB; PDF 1, 5 and 10 MB) or **Custom**. A size the file is already under is greyed out and says `Already smaller than this`.
+- **An estimate** of the result and what becomes of the picture. When a video estimate reaches the limit, Kiln shows the maximum, such as `Up to 10 MB`. The saved file can be smaller.
 - **More options:** for video, the largest picture size and whether to keep the sound; for photos, a long side to resize to and **Remove location data**.
 
 The copy keeps the format and is named `name (smaller).ext`. A size Kiln can't
 reach saves nothing and says so, as in
 `Can't get this under 1 MB. The smallest Kiln can make is about 2.3 MB.`
+
+For video, **Max size** is an upper limit. The result can be much smaller
+than the estimate. When the video's short side exceeds 720 pixels, the
+desktop app initially selects **720p**. To preserve the original dimensions,
+open **More options > Largest video size** and select **Keep**. The command
+`kiln tool smaller` keeps the original dimensions, so the same video may
+need a higher limit there.
 
 - **Video** is encoded again on the graphics card, or the processor where there is none, with its sound copied where it fits.
 - **Photos** keep their colour profile and their details, unless **Remove location data** is on. A PNG gets fewer pixels, never fewer colours.
@@ -430,11 +436,13 @@ sample.mov   MP4  Plays on any phone, PC or browser.
 <details>
 <summary><b>Known limitations</b></summary>
 
+- Heavy grain or noise can make a video much larger than the estimate. At a similar file size, some H.264 and HEVC encoders lose more fine detail than FFmpeg's x264 and x265 encoders. Choose **Original** when the new format can copy the video without re-encoding. For a strict size limit, use **Make smaller**.
+
 - An animated GIF converted to WebP keeps every frame, its timing and its loop count. Converted to another image format, it keeps only its first frame, as does an APNG converted to any image format. Convert it to video to keep the motion.
 - A PDF that needs a password is refused. The PDF tools refuse one with only an owner password, which they would write out with its restrictions gone; its text still converts. A PDF or an SVG nested far deeper than any real one fails its conversion, and so does a PDF whose pages draw themselves, an SVG whose effects are too heavy and an SVG that takes more than a minute to draw. Each says why in one sentence, and Kiln goes on. An SVG that would draw at more than 50 megapixels is drawn smaller, in the same shape.
 - HEIC, SVG, camera RAW, Pages, Numbers, Keynote, WordPerfect, Visio and Publisher files are read only.
 - PDF to a document other than DOCX, ODT or RTF keeps the text and its paragraphs, not the layout. A scanned PDF has no text to take out, so as DOCX, ODT or RTF its pages come out as pictures.
-- MOBI and AZW3 need Calibre, and only files without DRM convert.
+- Kiln reads DRM-free MOBI files directly. Writing MOBI and reading or writing AZW3 require Calibre. Only DRM-free files convert.
 - AAC, M4A, WMA and AC3 need the codecs in Windows. On an N edition without the Media Feature Pack they can't be written, and WMA and AC3 can't be read.
 - Remove silence at the ends, Cut in half and Merge on audio still use FFmpeg, and so do Remove black bars, Remove black at the ends, Cut in half and Merge on video.
 - When a video is copied, an MP4's first edit is the only one honoured. A file with a cut in the middle of its edit list keeps the cut-out frames. Phone and editor exports have one edit.

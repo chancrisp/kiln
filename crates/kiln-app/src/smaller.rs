@@ -691,6 +691,11 @@ impl SmallerDialog {
         };
         match self.estimate() {
             None | Some(Estimate::Working) => ("Working out the size…".to_owned(), detail),
+            // The video estimate is capped at the requested size. At that
+            // cap we only know the upper bound, not the likely file size.
+            Some(Estimate::About(n)) if self.shrink == Shrink::Video && *n == max => {
+                (format!("Up to {}", size_words(max)), detail)
+            }
             Some(Estimate::About(n)) => (format!("About {}", about(*n)), detail),
             Some(Estimate::OutOfReach {
                 max_bytes,
@@ -1621,6 +1626,18 @@ mod tests {
         let pdf = SmallerDialog::new(vec![file("d.pdf", 12_000_000, None)]).unwrap();
         assert!(pdf.shrink.more_lines().is_empty());
         assert!(ToolDialog::Smaller(pdf).more_lines().is_empty());
+    }
+
+    #[test]
+    fn a_video_estimate_capped_at_the_limit_is_an_upper_bound() {
+        let mut d = video(145_000_000);
+        d.radios.selected = Some(0);
+        let (_, opts) = d.wants_estimate().unwrap();
+        assert_eq!(opts.max_bytes, Some(10_000_000));
+        d.estimated(opts.clone(), Estimate::About(10_000_000));
+        assert_eq!(d.estimate_lines(Saving::NextToOriginal).0, "Up to 10 MB");
+        d.estimated(opts, Estimate::About(2_028_063));
+        assert_eq!(d.estimate_lines(Saving::NextToOriginal).0, "About 2 MB");
     }
 
     #[test]

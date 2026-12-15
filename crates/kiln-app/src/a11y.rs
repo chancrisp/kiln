@@ -4372,10 +4372,21 @@ mod tests {
         assert_eq!(t.find(&Id::FirstRunLine(3)).unwrap().rect, c.more);
         assert_eq!(t.find(&Id::FirstRunDismiss).unwrap().rect, c.dismiss);
         assert_eq!(t.find(&Id::AddFiles).unwrap().rect, e.button);
-        // A short window: what runs past the layer's bottom is off screen.
+        // At minimum height the compact gaps keep every line visible.
         i.size = (480.0, 360.0);
         let short = layout::content_layer(480.0, 360.0, 48.0);
         let e = layout::empty_state(&short, Some(wrapped));
+        i.empty_at = Some(e);
+        let t = tree(&i);
+        for line in 0..4 {
+            assert!(!t.find(&Id::FirstRunLine(line)).unwrap().states.offscreen);
+        }
+        assert!(!t.find(&Id::FirstRunDismiss).unwrap().states.offscreen);
+
+        // Below the supported minimum, still flag lines that actually clip.
+        i.size = (480.0, 300.0);
+        let clipped = layout::content_layer(480.0, 300.0, 48.0);
+        let e = layout::empty_state(&clipped, Some(wrapped));
         i.empty_at = Some(e);
         let t = tree(&i);
         assert!(!t.find(&Id::FirstRunLine(0)).unwrap().states.offscreen);
@@ -4719,7 +4730,7 @@ mod tests {
                 targets: 3,
                 ..crate::layout::PaneList::default()
             },
-            buttons: 0,
+            helper_width: None,
         };
         let (rect, il) = inspector_at(size, es.len(), shape.clone());
         let mut i = input(&lines, rows(&es));
@@ -4940,7 +4951,7 @@ mod tests {
                 targets: 0,
                 ..crate::layout::PaneList::default()
             },
-            buttons: 1,
+            helper_width: Some(crate::layout::INSPECTOR_BUTTON_WIDTH),
         };
         let (rect, il) = inspector_at(size, es.len(), shape.clone());
         // It takes the button slot, after the facts.
@@ -5010,7 +5021,7 @@ mod tests {
                 actions: [0.0; 4],
                 count: 0,
             }),
-            buttons: 1,
+            helper_width: Some(crate::layout::INSPECTOR_BUTTON_WIDTH),
         };
         let (rect, il) = inspector_at(size, es.len(), shape.clone());
         // Get takes the button slot, where the kinds would be.
@@ -5087,7 +5098,7 @@ mod tests {
                 ..crate::layout::PaneList::default()
             },
             info: None,
-            buttons: 0,
+            helper_width: None,
         };
         let (rect, il) = inspector_at(size, es.len(), shape.clone());
         let mut i = input(&lines, rows(&es));
@@ -5201,7 +5212,7 @@ mod tests {
                     targets: 0,
                     ..crate::layout::PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
         );
         let pane = t.find(&Id::Inspector).unwrap();
@@ -5241,7 +5252,7 @@ mod tests {
                     targets: 3,
                     ..crate::layout::PaneList::default()
                 },
-                buttons: 0,
+                helper_width: None,
             },
         );
         assert!(il.targets.len() < 3);
@@ -5480,7 +5491,7 @@ mod tests {
                     actions: [0.0; 4],
                     count: 0,
                 }),
-                buttons: 0,
+                helper_width: None,
             },
             "",
         );

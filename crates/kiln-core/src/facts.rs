@@ -230,7 +230,19 @@ fn image_facts(path: &Path, opts: &Options, cancel: &CancelToken, facts: &mut Fa
     } else if matches!(ext, "heic" | "avif" | "jxl") {
         let streams = still_streams(path, opts, cancel);
         let first = streams.first();
-        facts.picture = first.and_then(|s| Some((s.width?, s.height?))).map(photo);
+        let mut size = first.and_then(|s| Some((s.width?, s.height?)));
+        if size.is_some() && raster::HEIF.contains(&ext) {
+            // FFprobe reports the first tile's stored dimensions. The
+            // primary item's ispe describes the whole unrotated image.
+            let extras = crate::heif::extras(path);
+            if extras.grid.is_some() {
+                size = extras.size;
+            }
+            if extras.turns % 2 == 1 {
+                size = size.map(|(w, h)| (h, w));
+            }
+        }
+        facts.picture = size.map(photo);
         if let Some(p) = facts.picture.as_mut().filter(|_| ext != "heic") {
             p.alpha = if ext == "avif" {
                 avif_alpha(&streams)

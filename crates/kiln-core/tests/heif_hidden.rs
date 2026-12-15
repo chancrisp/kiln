@@ -68,7 +68,13 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
 
     // With FFmpeg: it decodes in the job folder, and the image backend
     // writes the result.
-    let found = kiln_core::find_on_path(&std::env::var_os("PATH").unwrap_or_default(), "ffmpeg");
+    // A release check needs to exercise the shipped decoder even when
+    // a newer FFmpeg on PATH would handle image grids automatically.
+    let staged = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packaging/ffmpeg/staged/bin/ffmpeg.exe");
+    let found = staged.is_file().then_some(staged).or_else(|| {
+        kiln_core::find_on_path(&std::env::var_os("PATH").unwrap_or_default(), "ffmpeg")
+    });
     let Some(ffmpeg) = found else {
         std::env::remove_var("KILN_HIDE_WIC");
         eprintln!("FFmpeg half skipped: FFmpeg isn't on PATH");
@@ -100,6 +106,9 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
     let turned = dir.path().join("turned.heic");
     let sample = std::fs::read(fixture("sample.heic")).unwrap();
     std::fs::write(&turned, pictures::heic_with(&sample, Some(1), None)).unwrap();
+    let facts = inspect(&kiln, &turned, &with, &CancelToken::new()).unwrap();
+    let p = facts.picture.unwrap();
+    assert_eq!((p.width, p.height), (48, 64));
     let out = kiln.convert(&turned, "png", &with).unwrap();
     let img = image::open(&out).unwrap().to_rgb8();
     assert_eq!(img.dimensions(), (48, 64));
@@ -132,6 +141,9 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
             ..pictures::Heif::new(&sample)
         });
         std::fs::write(&grid, file).unwrap();
+        let facts = inspect(&kiln, &grid, &with, &CancelToken::new()).unwrap();
+        let p = facts.picture.unwrap();
+        assert_eq!((p.width, p.height), (128, 48), "{name}");
         let out = kiln.convert(&grid, "png", &with).unwrap();
         let img = image::open(&out).unwrap();
         assert_eq!(img.dimensions(), (128, 48), "{name}");
@@ -142,6 +154,28 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
             assert!(
                 pictures::near(p, [160, 100, 128], 24),
                 "{name} at {x}: {p:?}"
+            );
+        }
+
+        // Rotate the assembled picture once. Both copies now run vertically.
+        let upright = dir.path().join(format!("turned-grid-{name}"));
+        let file = pictures::heif(&pictures::Heif {
+            grid: true,
+            quarters: Some(1),
+            ..pictures::Heif::new(&sample)
+        });
+        std::fs::write(&upright, file).unwrap();
+        let facts = inspect(&kiln, &upright, &with, &CancelToken::new()).unwrap();
+        let p = facts.picture.unwrap();
+        assert_eq!((p.width, p.height), (48, 128), "{name}");
+        let out = kiln.convert(&upright, "png", &with).unwrap();
+        let rotated = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(rotated.dimensions(), (48, 128), "{name}");
+        for y in [23, 87] {
+            let p = rotated.get_pixel(20, y).0;
+            assert!(
+                pictures::near(p, [160, 100, 128], 24),
+                "{name} at {y}: {p:?}"
             );
         }
     }

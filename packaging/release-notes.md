@@ -42,19 +42,27 @@ Code signing policy: https://github.com/chancrisp/kiln/blob/main/docs/code-signi
 
 ## What needs a helper app
 
-The MSI and the portable ZIP include FFmpeg, an LGPL build in the `ffmpeg`
-folder beside Kiln. With nothing else installed, Kiln converts photos, sound,
-video, subtitles and PDF, and the tools work.
+The MSI and portable ZIP include FFmpeg. Kiln converts photos, sound,
+video, subtitles, PDFs, common documents and spreadsheets without extra
+software. For example, you can save DOCX and XLSX files as PDFs on a
+clean PC.
 
 | Helper app | Needed for |
 |---|---|
-| [Pandoc](https://pandoc.org/installing.html) | documents |
-| [LibreOffice](https://www.libreoffice.org/download/) | office files, spreadsheets and slides, and documents to PDF |
-| [Calibre](https://calibre-ebook.com/download) | MOBI and AZW3 e-books |
+| [Pandoc](https://pandoc.org/installing.html) | Extra markup formats such as RST and AsciiDoc, and creating PPTX from documents |
+| [LibreOffice](https://www.libreoffice.org/download/) | Slides, older Office formats such as DOC, writing XLS, and formats such as Pages and Visio |
+| [Calibre](https://calibre-ebook.com/download) | Writing MOBI and reading or writing AZW3 |
 
 A file that needs a helper app says which, with a button such as
 **Get Pandoc** that opens its download page. N editions of Windows need the
 Media Feature Pack for some sound and video formats.
+
+## Video quality
+
+Heavy grain or noise can make video size estimates too low. At similar sizes,
+some H.264 and HEVC encodes can lose more detail than FFmpeg's x264 and x265.
+Choose **Original** to keep the picture unchanged when the output format can
+copy the video. Use **Make smaller** when the file must stay under a limit.
 
 The [README](https://github.com/chancrisp/kiln#readme) lists every format,
 the settings and the known limitations.

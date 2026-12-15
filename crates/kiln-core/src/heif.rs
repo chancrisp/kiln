@@ -1,8 +1,6 @@
-//! What a HEIC or AVIF says about its main picture that Windows' decoders
-//! don't pass on: its colour profile (a `colr` property of type `prof` or
-//! `rICC`) and whether it has an alpha plane (an `auxC` property naming
-//! alpha). Read from the file's `meta` box, with every length checked; a
-//! file that doesn't parse has neither.
+//! The HEIC or AVIF main picture's colour profile, alpha plane, grid,
+//! size and orientation. The Windows and FFmpeg decoders can omit some
+//! of these. Read the metadata with every length checked.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -25,6 +23,12 @@ pub(crate) struct Extras {
     pub icc: Option<Vec<u8>>,
     /// True when the file holds an alpha plane.
     pub alpha: bool,
+    /// ID of a primary grid, whose tiles must be assembled before display.
+    pub grid: Option<u32>,
+    /// Anticlockwise quarter turns from the primary picture's irot property.
+    pub turns: u8,
+    /// Width and height of the primary item, before rotation.
+    pub size: Option<(u32, u32)>,
 }
 
 /// The extras of the HEIC or AVIF at `path`.
@@ -129,7 +133,56 @@ fn extras_of(meta: &[u8]) -> Extras {
                 .then(|| body[4..].to_vec())
                 .filter(|p| !p.is_empty())
         });
-    Extras { icc, alpha }
+    let property = |tag: &[u8; 4]| {
+        linked
+            .iter()
+            .filter_map(|&i| properties.get(i.checked_sub(1)?))
+            .find(|(kind, _)| kind == tag)
+            .map(|(_, body)| *body)
+    };
+    let turns = property(b"irot")
+        .and_then(|s| s.first())
+        .copied()
+        .unwrap_or(0)
+        & 3;
+    let size = property(b"ispe").and_then(|body| {
+        let w = u32::from_be_bytes(body.get(4..8)?.try_into().ok()?);
+        let h = u32::from_be_bytes(body.get(8..12)?.try_into().ok()?);
+        (w > 0 && h > 0).then_some((w, h))
+    });
+    let grid =
+        primary.filter(|&id| child(meta, b"iinf").is_some_and(|iinf| primary_grid(iinf, id)));
+    Extras {
+        icc,
+        alpha,
+        grid,
+        turns,
+        size,
+    }
+}
+
+/// Item information has a 16- or 32-bit count. Version 2 and 3 entries
+/// carry a 16- or 32-bit ID, a protection index, then the item type.
+fn primary_grid(iinf: &[u8], id: u32) -> bool {
+    let start = if iinf.first() == Some(&0) { 6 } else { 8 };
+    boxes(iinf.get(start..).unwrap_or_default())
+        .into_iter()
+        .any(|(kind, entry)| {
+            if &kind != b"infe" {
+                return false;
+            }
+            match entry.first() {
+                Some(2) => {
+                    entry.get(4..6) == Some(&id.to_be_bytes()[2..])
+                        && id <= u16::MAX as u32
+                        && entry.get(8..12) == Some(b"grid")
+                }
+                Some(3) => {
+                    entry.get(4..8) == Some(&id.to_be_bytes()) && entry.get(10..14) == Some(b"grid")
+                }
+                _ => false,
+            }
+        })
 }
 
 /// The primary item's ID, from a `pitm` body.
