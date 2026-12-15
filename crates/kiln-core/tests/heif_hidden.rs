@@ -72,14 +72,21 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
     // a newer FFmpeg on PATH would handle image grids automatically.
     let staged = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packaging/ffmpeg/staged/bin/ffmpeg.exe");
-    let found = staged.is_file().then_some(staged).or_else(|| {
-        kiln_core::find_on_path(&std::env::var_os("PATH").unwrap_or_default(), "ffmpeg")
-    });
-    let Some(ffmpeg) = found else {
-        std::env::remove_var("KILN_HIDE_WIC");
-        eprintln!("FFmpeg half skipped: FFmpeg isn't on PATH");
-        return;
-    };
+    let system = kiln_core::find_on_path(&std::env::var_os("PATH").unwrap_or_default(), "ffmpeg");
+    if !staged.is_file() && system.is_none() {
+        eprintln!("FFmpeg half skipped: no staged FFmpeg or FFmpeg on PATH");
+    }
+    if staged.is_file() {
+        check_decoder(&kiln, staged.clone());
+    }
+    if let Some(path) = system.filter(|path| *path != staged) {
+        check_decoder(&kiln, path);
+    }
+    std::env::remove_var("KILN_HIDE_WIC");
+}
+
+fn check_decoder(kiln: &Kiln, ffmpeg: std::path::PathBuf) {
+    eprintln!("Checking {}", ffmpeg.display());
     let with = Options {
         engines: Engines {
             ffmpeg: Some(ffmpeg),
@@ -97,7 +104,7 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
         want.sort();
         assert_eq!(files_in(dir.path()), want, "{name}");
         // Facts fall back to FFprobe for the size.
-        let facts = inspect(&kiln, &input, &with, &CancelToken::new()).unwrap();
+        let facts = inspect(kiln, &input, &with, &CancelToken::new()).unwrap();
         let p = facts.picture.unwrap();
         assert_eq!((p.width, p.height), (64, 48), "{name}");
     }
@@ -106,7 +113,7 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
     let turned = dir.path().join("turned.heic");
     let sample = std::fs::read(fixture("sample.heic")).unwrap();
     std::fs::write(&turned, pictures::heic_with(&sample, Some(1), None)).unwrap();
-    let facts = inspect(&kiln, &turned, &with, &CancelToken::new()).unwrap();
+    let facts = inspect(kiln, &turned, &with, &CancelToken::new()).unwrap();
     let p = facts.picture.unwrap();
     assert_eq!((p.width, p.height), (48, 64));
     let out = kiln.convert(&turned, "png", &with).unwrap();
@@ -141,7 +148,7 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
             ..pictures::Heif::new(&sample)
         });
         std::fs::write(&grid, file).unwrap();
-        let facts = inspect(&kiln, &grid, &with, &CancelToken::new()).unwrap();
+        let facts = inspect(kiln, &grid, &with, &CancelToken::new()).unwrap();
         let p = facts.picture.unwrap();
         assert_eq!((p.width, p.height), (128, 48), "{name}");
         let out = kiln.convert(&grid, "png", &with).unwrap();
@@ -165,7 +172,7 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
             ..pictures::Heif::new(&sample)
         });
         std::fs::write(&upright, file).unwrap();
-        let facts = inspect(&kiln, &upright, &with, &CancelToken::new()).unwrap();
+        let facts = inspect(kiln, &upright, &with, &CancelToken::new()).unwrap();
         let p = facts.picture.unwrap();
         assert_eq!((p.width, p.height), (48, 128), "{name}");
         let out = kiln.convert(&upright, "png", &with).unwrap();
@@ -199,5 +206,4 @@ fn without_windows_decoders_ffmpeg_reads_heic_and_avif() {
     assert_eq!(out.len(), 1);
     let pdf = lopdf::Document::load(&out[0]).unwrap();
     assert_eq!(pdf.get_pages().len(), 2);
-    std::env::remove_var("KILN_HIDE_WIC");
 }

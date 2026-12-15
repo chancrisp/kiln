@@ -384,7 +384,11 @@ pub(crate) fn decode_to_png(
     } else {
         (None, None)
     };
-    let args = png_args(combine, turn.map(String::from));
+    // FFmpeg 9 can carry the original display matrix through -noautorotate
+    // into the PNG as Exif orientation. Once the pixels are upright, drop
+    // that matrix so the PNG reader does not rotate them a second time.
+    let filter = turn.map(|t| format!("{t},sidedata=mode=delete:type=DISPLAYMATRIX"));
+    let args = png_args(combine, filter);
     // A JPG is left as stored: its caller turns it as its Exif asks, as
     // Kiln's own reader does, whatever this FFmpeg would do with it. One
     // that is damaged fails, rather than having what can't be read filled
