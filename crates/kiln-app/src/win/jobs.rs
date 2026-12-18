@@ -31,11 +31,9 @@ pub(super) struct Jobs {
     pub(super) tally_saves: model::Saves,
     /// The row the finish notice will open, while it is counted.
     pub(super) notice_row: Option<PathBuf>,
-    /// Finished results' sizes, for the inspector's before and after. The
-    /// runner's thread reads them as each job finishes, so the window
-    /// never waits on the disk for them; a result not here has no size to
-    /// show yet.
-    pub(super) result_sizes: HashMap<PathBuf, u64>,
+    /// Save workers supply both the inspector's sizes and the original
+    /// file identities used to protect Undo and sharing.
+    pub(super) results: HashMap<PathBuf, workflows::Stamp>,
     /// The worker delivering what crashed, killed or older runs left
     /// (`look_for_stale`), while it runs: a quit cancels it, keeping what
     /// is left, whole, for the next start, and waits for it a moment.
@@ -344,6 +342,7 @@ impl App {
             self.notes.remove(p);
             self.set_waits_on(p, None);
         }
+        self.track_workflow(&action, &paths);
         let batch = self.work.next_batch;
         self.work.next_batch += 1;
         self.work.batches.insert(
@@ -375,6 +374,15 @@ impl App {
             };
             options.out_dir =
                 written_into(out_dir.as_deref(), self.prefs.settings.save_to.as_deref());
+            if let Some(step) = kiln_core::workflow::WorkflowStep::capture(&kind, &options) {
+                if self.recent_steps.len() >= 512 {
+                    self.recent_steps
+                        .retain(|p, _| self.files.index_of(p).is_some());
+                }
+                for p in &group {
+                    self.recent_steps.insert(p.clone(), step.clone());
+                }
+            }
             let id = self.work.runner.submit(kind, options);
             for p in &group {
                 if let Some(i) = self.files.index_of(p) {
@@ -536,7 +544,7 @@ impl App {
                 if let (Ok(outputs), [_]) = (&result, &job.paths[..]) {
                     let sizes: Option<u64> = outputs
                         .iter()
-                        .map(|p| self.work.result_sizes.get(p).copied())
+                        .map(|p| self.work.results.get(p).map(|s| s.bytes))
                         .sum();
                     for path in &job.paths {
                         if let Some(i) = self.files.index_of(path) {
@@ -736,6 +744,9 @@ impl App {
                 if !done {
                     return;
                 }
+                if self.work.jobs.is_empty() {
+                    self.remember_workflows();
+                }
                 if let Some(b) = self.work.waiting.remove(&batch) {
                     let saved = b.all_saved().then(|| b.saves.clone());
                     if let Some(notice) = b.drag_notice() {
@@ -880,6 +891,7 @@ impl App {
         if !self.work.jobs.is_empty() || !self.work.tally_pending.is_empty() {
             return;
         }
+        self.remember_workflows();
         let (ok, failed, cancelled, first) = std::mem::take(&mut self.work.tally);
         let saves = std::mem::take(&mut self.work.tally_saves);
         if ok + failed + cancelled == 0 {

@@ -80,7 +80,7 @@ pub(super) fn line_cut(text: &Text, zoom: f32, r: &Rect, e: &Entry) -> bool {
 }
 
 /// The glyph a file with no picture shows: its kind's (mock `.ftype`).
-pub(super) fn kind_glyph(kind: Option<Kind>) -> char {
+pub(in crate::win) fn kind_glyph(kind: Option<Kind>) -> char {
     match kind {
         Some(Kind::Image) => '\u{E91B}',
         Some(Kind::Video) => '\u{E714}',
@@ -197,7 +197,12 @@ impl Draw<'_> {
         }
         let lines = v.empty;
         let centred = |r: Ramp| Style::new(r).centered();
-        self.styled(lines.headline, centred(Ramp::Subtitle), &e.headline, f.text)?;
+        self.styled(
+            lines.headline,
+            centred(Ramp::Subtitle).heading(),
+            &e.headline,
+            f.text,
+        )?;
         self.styled(lines.body, centred(Ramp::Body), &e.body, f.text_secondary)?;
         let (hover, pressed) = (v.button)(ButtonId::Window(FocusButton::AddFiles));
         let lit = Lit {
@@ -236,7 +241,12 @@ impl Draw<'_> {
     ) -> Result<()> {
         self.tint(&c.card, radius::LAYER, f.card.mica);
         self.stroke(&c.card, radius::LAYER, f.card_stroke);
-        self.styled(fr.title, Style::new(Ramp::BodyStrong), &c.title, f.text)?;
+        self.styled(
+            fr.title,
+            Style::new(Ramp::BodyStrong).heading(),
+            &c.title,
+            f.text,
+        )?;
         let half = layout::CARD_NUMBER / 2.0;
         for (k, (step, (n, r))) in fr
             .steps

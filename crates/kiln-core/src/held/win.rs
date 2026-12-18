@@ -204,6 +204,29 @@ pub(super) fn file_id(f: &std::fs::File) -> io::Result<(u32, u64)> {
     Ok((info.dwVolumeSerialNumber, index))
 }
 
+/// Volume, file index and Windows change time, all for the same open file.
+/// Change time catches in-place edits that preserve the last-write time.
+pub fn file_revision(file: &std::fs::File) -> io::Result<(u32, u64, i64)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    let (volume, index) = file_id(file)?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the borrowed handle stays open, and the buffer matches FileBasicInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((volume, index, info.ChangeTime))
+}
+
 /// Rename `from` to `to` only if nothing is at `to`: `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING` or `MOVEFILE_COPY_ALLOWED`. A name that is
 /// taken fails with `ErrorKind::AlreadyExists`, and another volume with

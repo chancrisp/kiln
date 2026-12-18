@@ -38,6 +38,7 @@ pub(crate) const WM_KILN_WAKE: u32 = WM_APP + 21;
 
 /// What reaches the window from elsewhere, one variant per kind of news.
 pub(crate) enum Event {
+    Workflows(super::workflows::Catalog),
     /// A job's news from the runner's thread.
     Job(JobNews),
     /// The update check was answered.

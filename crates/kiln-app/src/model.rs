@@ -374,6 +374,10 @@ pub fn drag_notice(
         _ => ("", ""),
     };
     let text = match action {
+        Action::Workflow(f) if n == 1 && ok == 0 => {
+            format!("Couldn't run {} on {name}: {reason}", f.name)
+        }
+        Action::Workflow(f) => format!("{} finished for {ok} of {n}.", f.name),
         Action::Convert(ext) => {
             let to = ext.to_ascii_uppercase();
             match (n, ok) {
@@ -406,6 +410,7 @@ pub fn drag_notice(
 /// "Converting to JPG", "Removing borders".
 pub fn doing(action: &Action) -> String {
     match action {
+        Action::Workflow(f) => format!("Running {}", f.name),
         Action::Convert(ext) => format!("Converting to {}", ext.to_ascii_uppercase()),
         Action::Tool(t, kind) => inflect(t.label(*kind), Form::Doing),
     }
@@ -414,6 +419,7 @@ pub fn doing(action: &Action) -> String {
 /// "Converted to JPG", "Removed borders".
 pub fn done(action: &Action) -> String {
     match action {
+        Action::Workflow(f) => format!("Finished {}", f.name),
         Action::Convert(ext) => format!("Converted to {}", ext.to_ascii_uppercase()),
         Action::Tool(t, kind) => inflect(t.label(*kind), Form::Did),
     }
@@ -479,6 +485,7 @@ pub fn batch_summary(
             n(failed)
         };
         let mut s = match action {
+            Action::Workflow(f) => format!("Couldn't run {} on {what}.", f.name),
             Action::Convert(ext) => {
                 format!("Couldn't convert {what} to {}.", ext.to_ascii_uppercase())
             }
@@ -491,6 +498,7 @@ pub fn batch_summary(
         return s;
     }
     let mut s = match action {
+        Action::Workflow(f) => format!("{} finished for {ok} of {files}.", f.name),
         Action::Tool(Tool::Merge, _) if ok > 0 => format!("Merged {} into one.", n(files)),
         Action::Tool(Tool::Merge, _) => {
             format!("Couldn't merge the files.{}", says_why(failed))

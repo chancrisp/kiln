@@ -93,7 +93,10 @@ impl Target {
 }
 
 /// The three named quality presets. High is the default.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Preset {
     Small,
     #[default]
@@ -102,7 +105,8 @@ pub enum Preset {
 }
 
 /// What a sink should write.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Setting {
     /// Plain PCM: integer at `bits` (16, 24 or 32), or IEEE float when `float`.
     Pcm { bits: u16, float: bool },
@@ -135,7 +139,10 @@ pub struct Step {
 }
 
 /// Whether the owner wants the channels kept, or folded to stereo or mono.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChannelChoice {
     #[default]
     Keep,
@@ -144,7 +151,10 @@ pub enum ChannelChoice {
 }
 
 /// The owner's tuning for one conversion. `None` setting means "follow the preset".
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(default, deny_unknown_fields)]
 pub struct Tune {
     pub setting: Option<Setting>,
     pub fit_bytes: Option<u64>,

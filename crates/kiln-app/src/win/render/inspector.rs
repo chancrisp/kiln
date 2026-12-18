@@ -75,7 +75,7 @@ impl Draw<'_> {
         let quiet = f.text_secondary;
         let heading = |text: &str| -> Result<()> {
             if let Some(h) = l.label {
-                self.styled(text, Style::new(Ramp::BodyStrong), &h, f.text)?;
+                self.styled(text, Style::new(Ramp::BodyStrong).heading(), &h, f.text)?;
             }
             Ok(())
         };
@@ -104,7 +104,7 @@ impl Draw<'_> {
                     );
                     self.glyph(glyph::PAGE, &at, NOTHING_MARK, quiet);
                 }
-                let title = Style::new(Ramp::Subtitle).wrapping().centered();
+                let title = Style::new(Ramp::Subtitle).heading().wrapping().centered();
                 self.styled(insp::NOTHING_TITLE, title, &l.title, f.text)?;
                 say(0, iv.nothing, caption.centered(), quiet)?;
             }
@@ -189,7 +189,12 @@ impl Draw<'_> {
             } => {
                 self.stack(&l.hero, rows, v);
                 let title = insp::files_count(*count);
-                self.styled(&title, Style::new(Ramp::Subtitle), &l.title, f.text)?;
+                self.styled(
+                    &title,
+                    Style::new(Ramp::Subtitle).heading(),
+                    &l.title,
+                    f.text,
+                )?;
                 say(0, kinds, Style::new(Ramp::Caption), quiet)?;
                 self.pane_bar(iv, v)?;
                 if !targets.is_empty() || *smaller {

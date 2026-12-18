@@ -10,6 +10,7 @@
 //! ```
 
 mod audio;
+pub mod batch;
 mod budget;
 mod calibre;
 mod check;
@@ -41,6 +42,7 @@ mod threads;
 mod tools;
 mod video;
 mod webp;
+pub mod workflow;
 
 pub use audio::AudioConverter;
 pub use calibre::{find_installed as find_calibre, CalibreConverter};

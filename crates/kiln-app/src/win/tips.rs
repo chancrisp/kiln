@@ -121,23 +121,67 @@ impl Tips {
         Some(tips)
     }
 
-    /// Draw tips dark or light, as Kiln's theme is: Windows draws them, so
-    /// they follow the theme's base, not the Windows app mode.
-    pub fn set_dark(&self, dark: bool) {
-        let class = if dark {
-            w!("DarkMode_Explorer")
+    /// Windows manages hover timing, line wrapping, dismissal and UIA.
+    /// Opt out of its visual style first, or it ignores the two colours.
+    pub fn set_palette(&self, palette: &crate::theme::fluent::FluentPalette) {
+        use windows::Win32::UI::Controls::{TTM_SETTIPBKCOLOR, TTM_SETTIPTEXTCOLOR};
+        let edge = if palette.high_contrast {
+            palette.text
         } else {
-            w!("Explorer")
+            palette.overlay_stroke.over(palette.overlay)
         };
-        // SAFETY: a plain call on the tooltip control this owns.
         unsafe {
-            let _ = SetWindowTheme(self.hwnd, class, None);
+            let _ = SetWindowTheme(self.hwnd, w!(""), w!(""));
+            for (message, colour) in [
+                (TTM_SETTIPBKCOLOR, palette.overlay),
+                (TTM_SETTIPTEXTCOLOR, palette.text),
+            ] {
+                SendMessageW(
+                    self.hwnd,
+                    message,
+                    Some(WPARAM(colour.colorref() as usize)),
+                    None,
+                );
+            }
+            use windows::Win32::Graphics::Dwm::{
+                DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWCP_ROUNDSMALL,
+            };
+            let edge = edge.colorref();
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_BORDER_COLOR,
+                (&edge as *const u32).cast(),
+                std::mem::size_of_val(&edge) as u32,
+            );
+            let corner = DWMWCP_ROUNDSMALL;
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                std::ptr::from_ref(&corner).cast(),
+                std::mem::size_of_val(&corner) as u32,
+            );
         }
     }
 
     /// Follow a new monitor scale.
     pub fn set_dpi(&self, dpi: f32) {
-        let px = (MAX_TIP_WIDTH * dpi / 96.0).round() as isize;
+        let scale = |dips: f32| (dips * dpi / 96.0).round() as i32;
+        let margin = RECT {
+            left: scale(8.0),
+            top: scale(4.0),
+            right: scale(8.0),
+            bottom: scale(4.0),
+        };
+        let px = scale(MAX_TIP_WIDTH) as isize;
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                windows::Win32::UI::Controls::TTM_SETMARGIN,
+                None,
+                Some(LPARAM(std::ptr::from_ref(&margin) as isize)),
+            );
+        }
         unsafe {
             SendMessageW(
                 self.hwnd,
@@ -279,6 +323,46 @@ impl Tips {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn existing_tooltip_follows_every_palette_and_scale() {
+        use windows::Win32::{
+            System::LibraryLoader::GetModuleHandleW,
+            UI::{
+                Controls::{TTM_GETMARGIN, TTM_GETTIPBKCOLOR, TTM_GETTIPTEXTCOLOR},
+                WindowsAndMessaging::DestroyWindow,
+            },
+        };
+        // A hidden, unowned popup exercises the same common control as the app.
+        unsafe {
+            let instance = GetModuleHandleW(None).unwrap().into();
+            let tips = Tips::new(HWND::default(), instance, 96.0).unwrap();
+            for (dpi, x) in [(96.0, 8), (144.0, 12), (192.0, 16)] {
+                tips.set_dpi(dpi);
+                for palette in crate::theme::fluent::ALL_BUILT_IN {
+                    tips.set_palette(&palette);
+                    for (message, expected) in [
+                        (TTM_GETTIPBKCOLOR, palette.overlay),
+                        (TTM_GETTIPTEXTCOLOR, palette.text),
+                    ] {
+                        assert_eq!(
+                            SendMessageW(tips.hwnd, message, None, None).0 as u32,
+                            expected.colorref()
+                        );
+                    }
+                    let mut r = RECT::default();
+                    SendMessageW(
+                        tips.hwnd,
+                        TTM_GETMARGIN,
+                        None,
+                        Some(LPARAM(std::ptr::from_mut(&mut r) as isize)),
+                    );
+                    assert_eq!((r.left, r.top, r.right, r.bottom), (x, x / 2, x, x / 2));
+                }
+            }
+            DestroyWindow(tips.hwnd).unwrap();
+        }
+    }
 
     #[test]
     fn the_test_tip_names_a_control_by_its_id_or_a_short_word() {

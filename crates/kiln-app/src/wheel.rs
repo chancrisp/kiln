@@ -68,6 +68,7 @@ pub enum Action {
     Convert(String),
     /// Run a tool on files of this kind, which names it.
     Tool(Tool, Kind),
+    Workflow(std::sync::Arc<kiln_core::workflow::Workflow>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,7 +239,7 @@ impl Wheel {
     pub fn format_at(&self, spot: Spot) -> Option<&str> {
         match &self.item(spot)?.action {
             Action::Convert(ext) => Some(ext),
-            Action::Tool(..) => None,
+            Action::Tool(..) | Action::Workflow(_) => None,
         }
     }
 
@@ -288,6 +289,7 @@ impl Wheel {
                 lines("Make smaller".to_owned(), Some(format!("Keeps {code}")))
             }
             Some(Action::Tool(..)) => lines(label, many(files)),
+            Some(Action::Workflow(flow)) => lines(flow.name.clone(), Some(flow.summary())),
             Some(Action::Convert(ext)) => {
                 let hint = many(files).or_else(|| {
                     estimate(ext)
@@ -838,6 +840,18 @@ pub fn all_groups(ring: Vec<Item>, flyout: Vec<Group>, own: Option<Kind>) -> Vec
     // Stable, so each group keeps the order its formats were met in.
     let kind_of = |g: &Group| g.items.first().and_then(|i| i.kind);
     groups.sort_by_key(|g| group_order(own, kind_of(g)));
+    let (flows, tools): (Vec<_>, Vec<_>) = tools
+        .into_iter()
+        .partition(|i| matches!(i.action, Action::Workflow(_)));
+    if !flows.is_empty() {
+        groups.insert(
+            0,
+            Group {
+                title: "Workflows",
+                items: flows,
+            },
+        );
+    }
     if !tools.is_empty() {
         groups.push(Group {
             title: TOOLS_GROUP,
@@ -845,6 +859,55 @@ pub fn all_groups(ring: Vec<Item>, flyout: Vec<Group>, own: Option<Kind>) -> Vec
         });
     }
     groups
+}
+
+/// Up to two pins, leaving the ordinary choices available in More.
+pub fn include_workflows(
+    kiln: &Kiln,
+    paths: &[PathBuf],
+    flows: &[std::sync::Arc<kiln_core::workflow::Workflow>],
+    ring: &mut Vec<Item>,
+    more: &mut Vec<Group>,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut pins = vec![];
+    let mut others = vec![];
+    for f in flows
+        .iter()
+        .filter(|f| paths.iter().all(|p| f.accepts(kiln, p)))
+    {
+        let item = Item {
+            label: f.name.clone(),
+            action: Action::Workflow(f.clone()),
+            kind: None,
+            is_code: false,
+        };
+        if f.pinned && pins.len() < 2 {
+            pins.push(item)
+        } else {
+            others.push(item)
+        }
+    }
+    if !pins.is_empty() {
+        let cap = ring.len().max(RING_FORMATS);
+        ring.splice(..0, pins);
+        if ring.len() > cap {
+            let mut rest = ring.split_off(cap);
+            rest.extend(more.drain(..).flat_map(|g| g.items));
+            *more = grouped(rest);
+        }
+    }
+    if !others.is_empty() {
+        more.insert(
+            0,
+            Group {
+                title: "Workflows",
+                items: others,
+            },
+        );
+    }
 }
 
 /// The ring and More the app shows for these files ([`build`]).
@@ -1250,7 +1313,11 @@ pub fn flyout_width(w: &Wheel) -> f32 {
 pub fn flyout_row_height(row: &FlyoutRow) -> f32 {
     match row {
         FlyoutRow::Heading(_) => FLYOUT_HEADING,
-        FlyoutRow::Item(_, item) if matches!(item.action, Action::Tool(..)) => FLYOUT_TOOL,
+        FlyoutRow::Item(_, item)
+            if matches!(item.action, Action::Tool(..) | Action::Workflow(_)) =>
+        {
+            FLYOUT_TOOL
+        }
         FlyoutRow::Item(..) => FLYOUT_ITEM,
         FlyoutRow::Options(_) => FLYOUT_FOOTER,
     }
@@ -1858,6 +1925,44 @@ mod tests {
         assert_eq!(hit(&w, 200.0 + reach - 1.0, 200.0), Some(Spot::Inner(1)));
         assert_eq!(hit(&w, 200.0 + reach + 1.0, 200.0), None);
         assert_eq!(hit(&w, 200.0 + R_INNER * 0.5 - 1.0, 200.0), None);
+    }
+
+    #[test]
+    fn workflow_pins_are_compatible_and_never_hide_displaced_formats() {
+        use kiln_core::workflow::{Workflow, WorkflowStep};
+        let kiln = Kiln::new();
+        let paths = vec![PathBuf::from("photo.png")];
+        let (mut ring, mut more) = offering(
+            WheelKind::Convert,
+            &kiln,
+            &Availability::default(),
+            &paths,
+            &no_subtitles,
+        );
+        let original: Vec<_> = ring.iter().map(|i| i.label.clone()).collect();
+        let flows: Vec<_> = ["jpg", "mp3", "webp", "bmp"]
+            .into_iter()
+            .map(|ext| {
+                std::sync::Arc::new(Workflow::new(
+                    format!("My {ext}"),
+                    vec![WorkflowStep::convert(ext, &Default::default())],
+                    true,
+                ))
+            })
+            .collect();
+        include_workflows(&kiln, &paths, &flows, &mut ring, &mut more);
+        assert_eq!(ring[0].label, "My jpg");
+        assert_eq!(ring[1].label, "My webp");
+        let groups = all_groups(ring, more, Some(Kind::Image));
+        let labels: Vec<_> = groups
+            .iter()
+            .flat_map(|g| g.items.iter().map(|i| i.label.as_str()))
+            .collect();
+        assert!(!labels.contains(&"My mp3"));
+        assert!(labels.contains(&"My bmp"));
+        for label in original {
+            assert!(labels.contains(&label.as_str()));
+        }
     }
 
     #[test]

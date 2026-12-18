@@ -72,14 +72,19 @@ impl Draw<'_> {
         if shows(&l.title) {
             self.styled(
                 crate::settings_page::TITLE,
-                Style::new(Ramp::Title),
+                Style::new(Ramp::Title).heading(),
                 &l.title,
                 f.text,
             )?;
         }
         for (section, r) in &l.sections {
             if shows(r) {
-                self.styled(section.label(), Style::new(Ramp::BodyStrong), r, f.text)?;
+                self.styled(
+                    section.label(),
+                    Style::new(Ramp::BodyStrong).heading(),
+                    r,
+                    f.text,
+                )?;
             }
         }
         let mut rings: Vec<Rect> = vec![];

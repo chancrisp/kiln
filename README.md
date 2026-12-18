@@ -140,6 +140,15 @@ The empty window has **Add files** and, until you dismiss it, a short
 
 Help (<kbd>F1</kbd>) has **Show first-run help** to bring the card back.
 
+### Choosing files and folders (development build)
+
+**Add files** (Ctrl+O), folder selection and helper app selection use Kiln’s
+theme. Use Ctrl+L to enter a path, Ctrl+F to filter the current folder and
+Backspace in the list to go up. In **Add files**, Ctrl+A selects all visible
+files once the folder has loaded. **New folder** creates a destination.
+**Browse in Windows** opens the system picker. Cancel it to return to Kiln
+with your selection intact.
+
 ### Picking a format
 
 Files dropped on the window, added with **Add files**, pasted or opened with
@@ -201,6 +210,84 @@ The drag-wheel is off until you turn it on in **Settings > Drag-wheel**
 
 A `settings.toml` from an earlier Kiln that had the drag-wheel on turns it off
 once, and Kiln says so at the top of its window.
+
+### Saved workflows (development build)
+
+Right-click selected files and choose **Workflows**. Give the workflow a name,
+choose a **Next step** and press **Add** for each conversion or tool. **Save
+workflow** adds it to your library. Select a saved workflow to edit its
+steps or pin. Select a step and use **Move up** or **Move down** to change
+the order. Kiln asks before switching or closing with unsaved changes.
+**Keep editing** leaves the draft in place.
+
+You can also right-click the empty file list and open **Workflows** to
+manage saved workflows and folder rules without selecting files.
+
+Open **Manage...** and select a saved workflow. Enter a new name and choose
+**Rename** or **Duplicate**. Confirming **Delete** moves the saved workflow
+to **Previous versions**. Select a version and choose **Restore** to bring
+it back. If that name is already in use, Kiln asks before replacing it
+and keeps the current version. Backups stay in `workflows\versions`.
+
+**Run** uses Kiln’s normal save location.
+From conversion options, <kbd>Ctrl</kbd>+<kbd>S</kbd> starts a workflow with
+those exact settings. **Last settings** is also available after starting a
+conversion or tool on that file.
+
+- Chain up to eight steps. Each file runs separately. Keep splits last and
+  use Merge directly on the selection. Only the last step saves results.
+- **Pin to wheel** puts up to two compatible pins on the Shift drag-wheel.
+  Other compatible workflows appear in **More**. The wheel displays a size
+  estimate when the file inspection supplies one.
+- **Preview** converts one file privately at a time. Browse the selection
+  with **Previous** and **Next**. The comparison slider keeps its position.
+  If one preview fails, use **Retry** or move to another file. When
+  converting a longer video to video or audio,
+  Kiln uses a short sample to estimate the full size. Subtitle extraction
+  uses the whole video. Video samples need FFmpeg and FFprobe.
+- **Fit selection to size** uses one limit for all the selected files. It
+  works separately from workflow steps. Choose an output folder and enter
+  the total in decimal MB. Kiln checks the combined bytes before saving.
+  Files that already fit their share are copied unchanged. If saving stops
+  partway through, **History and results** lists the saved files. **Retry
+  unfinished** uses the remaining space under the same size limit.
+- **Save to...** runs the workflow in a folder you choose. **Keep subfolders**
+  preserves the layout beneath the common parent. The percentage and file
+  count show progress through the batch, including failed attempts. Check
+  **History and results** for the outcome of each file. There
+  you can copy the resulting files or drag them into an app that accepts
+  Windows file drops. Only the new files are offered for copying.
+- **Watch folder** uses the first selected file’s extension. Choose separate
+  input and output folders and confirm the rule. Only new, stable files
+  directly inside the folder are processed. A different file arriving under
+  a used name counts as new. Editing the same file does not run the rule
+  again. Results cannot feed another rule.
+  A rule keeps a copy of the steps you chose. Editing or deleting the
+  workflow later leaves that rule alone.
+- Open **Folder rules...** to view the locations and steps for each rule.
+  Choose **Pause**, **Resume**, **Remove** or **Pause all**. Removing a
+  rule leaves converted files in place. If a folder becomes unavailable,
+  the rule stops. Resume it once the folder is available again.
+- Rules last until you quit Kiln unless you select **Remember on this PC**
+  for a rule. Remembered rules return paused. Choose **Resume** and
+  confirm the folders to start watching again. Files already present,
+  including those added during a pause, are skipped.
+- **Retry unfinished** retries unchanged failed or interrupted inputs.
+  **Undo batch** asks before moving unchanged copies from this session to
+  the Recycle Bin. History stays in memory by default. Select **Save batch
+  history on this PC** before **Save to...** or **Watch folder** to keep
+  paths, file IDs, sizes, timestamps, workflow and outcomes under
+  `%LOCALAPPDATA%\Kiln\workflow-history`. Saved records allow recovery
+  after restarting. Retries update the original batch and keep its folder
+  structure. After a restart, only new results from the current session
+  are available for copying, dragging or undo.
+  Earlier results remain visible in history.
+
+The MSI adds **Send to > Kiln Workflows** for the account that installs
+Kiln. On Windows 11 the MSIX package adds
+**Convert to > Workflows…**. The portable ZIP adds no Explorer entries.
+The app and CLI share `%APPDATA%\Kiln\workflows`. Workflow definitions
+contain settings only. They cannot set executable paths or destinations.
 
 ### Options and quality
 
@@ -430,6 +517,20 @@ sample.mov   MP4  Plays on any phone, PC or browser.
 ```
 
 </details>
+
+### Workflow commands (development build)
+
+```powershell
+kiln workflow save "For email" jpg resize=1600 remove-location --pin
+kiln workflow list
+kiln workflow run "For email" photo.png other.png --out-dir .\Ready
+kiln tool smaller one.jpg two.jpg --total-size 20MB --out-dir .\Ready
+```
+
+Choose an existing output folder. The workflow commands also accept
+`--library DIR` for a separate collection. Use a new name when saving a
+variation. File tools use their normal command names, with `resize=1600`
+for a pixel limit and `smaller=10MB` for a per-file size limit.
 
 ## More
 

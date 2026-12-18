@@ -35,7 +35,22 @@ the recovery tests below.
 - [ ] **Dismiss** takes the card away for good. Help's **Show first-run help** brings it back.
 - [ ] Resize down to the minimum window. The K goes first, then gaps tighten. All three steps and the final right-click line fit, including with 150% text. Dismiss stays clear of step 1.
 - [ ] Dragging files over the empty window shows a dashed accent outline inside the layer.
-- [ ] **Add files** and Ctrl+O open the Windows Open dialog. Ctrl+V adds files copied in File Explorer.
+- [ ] **Add files** and Ctrl+O open the themed picker. Check Ctrl+L, Ctrl+F, Up, Back, multi-selection and keyboard focus. Ctrl+V in the main window still adds files copied in File Explorer.
+- [ ] Compare the file, folder, New folder and helper program pickers in Light, Dark, Monokai and high contrast. Check that **Browse in Windows** opens the matching system dialog and canceling it preserves the folder and selection in Kiln.
+- [ ] Select a long location and a short filter. Check both ends of the selection. Right-click and Shift+F10 should open the themed text menu. Try Delete, Undo, Select all and Esc. **Windows text options…** should open the system menu.
+- [ ] In read-only preview details, check that only Copy, Select all and **Windows text options…** appear. In a Delete confirmation, start on Cancel. Tab to the message, Delete and back to Cancel. Reverse with Shift+Tab. From Cancel, verify Enter and Escape both dismiss without deleting.
+- [ ] Switch themes with Kiln open. Check the next tooltip against the new theme and verify readable text and focus in high contrast.
+- [ ] In **Workflows**, save a two-step pin and reopen Kiln. Check a compatible selection on the drag-wheel. Only final results should appear beside the originals.
+- [ ] Move a step up and back. Change the name, then switch workflows or press Esc. Choose **Keep editing** and check the name, pin and steps. Check that moving a split step before another step fails without changing the order.
+- [ ] Preview three files with a broken image in the middle. Move the slider, go forward and back, repair the middle file and retry it. Check the count, filename and slider position throughout.
+- [ ] Export a batch with a slow file. Check the current name and file count. Cancel and confirm the status stays on stopping until the worker finishes.
+- [ ] With test files, choose **Keep subfolders** and **Save batch history on this PC**. Retry a blocked subfolder twice, including after restarting. Check for one batch with the original paths. After a restart, **Undo batch** should count only new results. Cancel the confirmation.
+- [ ] In a slow test batch, replace the first saved copy before the second finishes. Check **History and results**. Undo, Copy and Drag must exclude the replacement. Cancel the Undo prompt.
+- [ ] Interrupt **Fit selection to size...** after one save. Check the saved count against the destination, then **Retry unfinished**. Verify there is only one copy of each file and the combined bytes fit.
+- [ ] In **Manage...**, duplicate a saved workflow, rename the copy and try a name already in use. Cancel **Delete**, then confirm and restore the copy from **Previous versions**. Restore over an edited version with different capitalization and verify there is one saved workflow and the displaced version is recoverable.
+- [ ] Open **Folder rules...** with no files selected. Check the empty state, tab order and focus in both dialogs. In a new rule, **Remember on this PC** starts unchecked.
+- [ ] Watch two empty test folders. Pause one and add a file to each. Only the active rule should save a copy. Replace that input with a different file under the same name between scans. Expect one more copy. Resume, verify skipped files stay skipped and try **Pause all**. If a folder becomes unavailable, check the stopped message fits and the rule can resume once the folder returns.
+- [ ] Remember just one rule and quit Kiln. Reopen **Folder rules...** and check only that rule returns, paused. Cancel **Resume**, then confirm it. Remove the rule, restart and check that it stays gone and its results remain.
 
 ## The list
 

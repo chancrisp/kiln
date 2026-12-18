@@ -18,6 +18,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Save and reuse a sequence of conversions and tools.
+    Workflow {
+        #[command(subcommand)]
+        command: Workflows,
+        /// Use a different library for this command.
+        #[arg(long, global = true)]
+        library: Option<PathBuf>,
+    },
     /// Convert a file to another format. The result is written next to the
     /// input and never replaces an existing file. Converting a paged
     /// document to an image writes one file per page; each path is printed.
@@ -65,6 +73,9 @@ enum Command {
         /// 500KB.
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         max_size: Option<u64>,
+        /// Make smaller: one combined size limit across all files.
+        #[arg(long, value_name = "SIZE",value_parser=parse_size,conflicts_with_all=["max_size","long_side","remove_location"])]
+        total_size: Option<u64>,
         /// Make smaller and Resize: the longest side of a photo, in pixels.
         #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(16..=65535))]
         long_side: Option<u32>,
@@ -115,6 +126,108 @@ enum Command {
         /// The file, or just a name with its extension.
         input: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum Workflows {
+    /// Save named steps in order, e.g. JPG resize=1600 remove-location.
+    Save {
+        name: String,
+        #[arg(required = true)]
+        steps: Vec<String>,
+        /// Show this workflow on the wheel.
+        #[arg(long)]
+        pin: bool,
+        #[command(flatten)]
+        quality: QualityArgs,
+    },
+    /// Show saved names and steps.
+    List,
+    /// Apply a saved workflow separately to each file.
+    Run {
+        name: String,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(short, long)]
+        out_dir: Option<PathBuf>,
+    },
+}
+
+fn workflows(kiln: &Kiln, command: Workflows, library: Option<PathBuf>) -> Result<(), String> {
+    use kiln_core::workflow::{library_dir, load_library, Workflow, WorkflowStep};
+    let dir = library.map_or_else(library_dir, Ok)?;
+    match command {
+        Workflows::Save {
+            name,
+            steps,
+            pin,
+            quality,
+        } => {
+            let mut saved = vec![];
+            for spec in steps {
+                let mut opts = Options {
+                    jpeg_quality: quality.jpeg_quality(),
+                    quality: quality.quality(),
+                    ..Options::default()
+                };
+                let (id, arg) = spec
+                    .split_once('=')
+                    .map_or((spec.as_str(), None), |(a, b)| (a, Some(b)));
+                let step = match (Tool::parse(id), arg) {
+                    (Some(Tool::Resize), Some(n)) => {
+                        opts.tool.long_side =
+                            Some(n.parse().map_err(|_| "Use resize=1600 for 1600 pixels.")?);
+                        WorkflowStep::tool(Tool::Resize, &opts)
+                    }
+                    (Some(Tool::Smaller), Some(n)) => {
+                        opts.tool.max_bytes = Some(parse_size(n)?);
+                        WorkflowStep::tool(Tool::Smaller, &opts)
+                    }
+                    (Some(tool), None) => WorkflowStep::tool(tool, &opts),
+                    (None, None) => WorkflowStep::convert(id, &opts),
+                    _ => return Err(format!("Unknown step {spec}.")),
+                };
+                saved.push(step);
+            }
+            let path = Workflow::new(name, saved, pin).save(kiln, &dir)?;
+            println!("{}", path.display());
+        }
+        Workflows::List => {
+            let (flows, errors) = load_library(kiln, &dir)?;
+            for f in flows {
+                println!("{}\t{}", f.name, f.summary());
+            }
+            if !errors.is_empty() {
+                return Err(errors.join("\n"));
+            }
+        }
+        Workflows::Run {
+            name,
+            inputs,
+            out_dir,
+        } => {
+            let flow = Workflow::load(kiln, &dir, &name)?;
+            let opts = Options {
+                out_dir,
+                ..Options::default()
+            };
+            let mut errors = vec![];
+            for p in inputs {
+                match flow.run(kiln, &p, &opts, &mut |_| {}, &CancelToken::new()) {
+                    Ok(paths) => {
+                        for out in paths {
+                            println!("{}", out.display());
+                        }
+                    }
+                    Err(e) => errors.push(format!("{}: {e}", p.display())),
+                }
+            }
+            if !errors.is_empty() {
+                return Err(errors.join("\n"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Quality settings. Each applies only where it makes sense: a bitrate
@@ -245,6 +358,13 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> ExitCode {
     let kiln = Kiln::new();
     match cli.command {
+        Command::Workflow { command, library } => match workflows(&kiln, command, library) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("kiln: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Convert {
             input,
             format,
@@ -286,6 +406,7 @@ fn run(cli: Cli) -> ExitCode {
             inputs,
             out_dir,
             max_size,
+            total_size,
             long_side,
             remove_location,
             ffmpeg,
@@ -309,7 +430,35 @@ fn run(cli: Cli) -> ExitCode {
                 tool: tool_options(max_size, long_side, remove_location),
                 ..Options::default()
             };
-            match kiln.run_tool(tool, &inputs, &opts) {
+            let result = match total_size {
+                Some(_) if tool != Tool::Smaller => {
+                    eprintln!("kiln: --total-size needs the smaller tool.");
+                    return ExitCode::from(2);
+                }
+                Some(max) => {
+                    let mut saved = Vec::new();
+                    let result = kiln_core::batch::fit_reporting(
+                        &kiln,
+                        &inputs,
+                        max,
+                        &opts,
+                        &mut |event| {
+                            if let Some(path) = event.output {
+                                saved.push(path.to_owned());
+                            }
+                        },
+                        &CancelToken::new(),
+                    );
+                    if result.is_err() {
+                        for path in saved {
+                            eprintln!("kiln: Already saved {}", path.display());
+                        }
+                    }
+                    result
+                }
+                None => kiln.run_tool(tool, &inputs, &opts),
+            };
+            match result {
                 Ok(outputs) => {
                     for out in outputs {
                         println!("{}", out.display());

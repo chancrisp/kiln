@@ -1,7 +1,7 @@
 //! Kiln's prompts as a ContentDialog inside the window: the leave prompt,
 //! the offer of what last time left and the big-folder question. Each is
-//! an `Effect::Ask`, answered here instead of in a task dialog
-//! (`system::ask` stays only for a window that can't draw).
+//! an `Effect::Ask`. If drawing fails, a themed resource dialog takes over
+//! with `system::ask` as a final fallback.
 //!
 //! The dialog is the top layer and modal: it takes every key and press,
 //! and nothing under it hears them. Focus starts on the accent button;

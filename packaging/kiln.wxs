@@ -206,6 +206,11 @@
                   Description="Convert files on this PC"
                   Target="[INSTALLFOLDER]kiln-app.exe"
                   WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="SendToWorkflowsShortcut"
+                  Name="Kiln Workflows"
+                  Description="Choose a saved workflow for these files"
+                  Target="[INSTALLFOLDER]kiln-app.exe" Arguments="--to=workflows"
+                  WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Kiln" Name="SendTo"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>

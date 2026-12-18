@@ -43,6 +43,7 @@ impl Entry {
 /// One line of a right-click menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
+    Workflows,
     /// Opens that wheel at the row, for the selection.
     Wheel(WheelKind),
     /// Makes the selection smaller at once, keeping its format.
@@ -83,6 +84,7 @@ impl MenuItem {
                 },
                 enter(w),
             ),
+            MenuItem::Workflows => ("Workflows…", String::new()),
             MenuItem::Smaller => ("Make smaller", String::new()),
 
             MenuItem::ShowInFolder => ("Show in folder", String::new()),
@@ -105,6 +107,7 @@ impl MenuItem {
         use crate::theme::fluent::glyph;
         match self {
             MenuItem::Wheel(WheelKind::Convert) => Some(glyph::CONVERT),
+            MenuItem::Workflows => Some('\u{e735}'),
             MenuItem::Smaller => Some(glyph::MAKE_SMALLER),
             MenuItem::ShowInFolder => Some(glyph::SHOW_IN_FOLDER),
             MenuItem::CopyPath => Some(glyph::COPY_PATH),

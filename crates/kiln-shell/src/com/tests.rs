@@ -125,7 +125,9 @@ fn places(
 }
 
 fn titles(formats: &[&str]) -> Vec<String> {
-    formats.iter().map(|f| f.to_ascii_uppercase()).collect()
+    let mut entries: Vec<_> = formats.iter().map(|f| f.to_ascii_uppercase()).collect();
+    entries.push("Workflows…".into());
+    entries
 }
 
 #[test]
@@ -224,7 +226,7 @@ fn a_new_selection_is_never_answered_from_the_last_one() {
     for _ in 0..3 {
         assert!(!hidden(&c, &photo));
         assert!(hidden(&c, &zip));
-        assert_eq!(submenu(&c, &photo).len(), 6);
+        assert_eq!(submenu(&c, &photo).len(), 7);
         assert!(submenu(&c, &zip).is_empty());
     }
 }
@@ -248,6 +250,24 @@ fn no_selection_at_all_is_a_hidden_menu_not_an_error() {
         );
         assert!(sub.GetTitle(None::<&IShellItemArray>).is_err());
         assert!(sub.Invoke(None::<&IShellItemArray>, None).is_err());
+    }
+}
+
+#[test]
+fn workflows_opens_the_chooser_with_every_selected_file() {
+    let (c, run) = command();
+    let (_d, a, paths) = selection(&["one.png", "two.png"]);
+    let (_, shown) = places(&c, &a);
+    let (label, button) = shown.last().unwrap();
+    assert_eq!(label, "Workflows…");
+    unsafe { button.Invoke(&a, None) }.unwrap();
+    let lines = run.0.borrow();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("--to=workflows"));
+    for p in paths {
+        assert!(lines[0]
+            .to_lowercase()
+            .contains(&p.to_string_lossy().to_lowercase()));
     }
 }
 

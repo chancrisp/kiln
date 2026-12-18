@@ -4,6 +4,32 @@ All notable changes to Kiln are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Save conversion settings and chain tools into workflows shared by the app
+  and command line. Choose workflows in Explorer or pin them to the drag-wheel.
+- Rename, duplicate and delete saved workflows, restore previous versions
+  and reorder steps. Kiln asks before discarding unsaved changes.
+- Browse converted previews across the selection. Longer videos use a sample.
+- See the current filename, file count and percentage during batch exports,
+  retries and size fitting.
+- Fit a selection under one combined size limit.
+- Apply workflows to new files in watched folders. Pause, resume or remove
+  each rule independently. Rules you choose to remember return paused.
+- Keep folder structure, retry unfinished files, undo a saved batch and drag
+  copies into another app. Saving local history for later recovery is optional.
+
+### Changed
+
+- Headings and file formats use Bahnschrift. File names, descriptions and
+  controls keep Segoe. Workflow dialogs and their menus follow Kiln’s theme.
+- File, folder and helper pickers follow the active theme. **Browse in Windows**
+  opens the system picker for other locations.
+- Tooltips, text selections, editing menus and startup notices follow the
+  active theme. **Windows text options…** opens the full system text menu.
+
 ## [0.1.0] - 2026-12-15
 
 The first version.

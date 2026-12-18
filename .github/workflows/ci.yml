@@ -19,6 +19,12 @@ jobs:
     name: fmt, clippy and tests
     runs-on: windows-latest
     steps:
+      - name: Limit parallelism for dry runs
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          "CARGO_BUILD_JOBS=2", "RUST_TEST_THREADS=1", "RAYON_NUM_THREADS=2", "CMAKE_BUILD_PARALLEL_LEVEL=2" >> $env:GITHUB_ENV
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The Rust rust-toolchain.toml names, with rustfmt and clippy.
@@ -104,6 +110,23 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --no-fail-fast
 
+      # The dialog test loads the compiled resources from the matching exe.
+      # Keep its private windows invisible and its captures on this runner.
+      - name: Check workflow dialogs with enlarged text
+        shell: pwsh
+        env:
+          KILN_TEST_TEXT_SCALE: "1.5"
+        run: |
+          cargo build --locked -p kiln-app -j 2
+          if ($LASTEXITCODE -ne 0) { throw "The app build failed." }
+          $folder = Join-Path $env:RUNNER_TEMP ("kiln-dialogs-" + [guid]::NewGuid().ToString("N"))
+          $env:KILN_WORKFLOW_PROOF = (New-Item -ItemType Directory -Path $folder).FullName
+          $report = cargo test --locked -p kiln-app --lib -j 2 win::workflows::controls::built_workflow_dialog -- --exact --ignored --test-threads=1 2>&1 | Out-String
+          $report
+          if ($LASTEXITCODE -ne 0 -or $report -notmatch '1 passed; 0 failed') {
+            throw "The compiled workflow dialog test did not pass."
+          }
+
       - name: Release build size
         shell: pwsh
         run: |
@@ -120,6 +143,12 @@ jobs:
     name: dependency licences
     runs-on: windows-latest
     steps:
+      - name: Limit parallelism for dry runs
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          "CARGO_BUILD_JOBS=2", "RUST_TEST_THREADS=1", "RAYON_NUM_THREADS=2", "CMAKE_BUILD_PARALLEL_LEVEL=2" >> $env:GITHUB_ENV
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install cargo-deny
@@ -143,6 +172,12 @@ jobs:
     name: Oldest supported Rust
     runs-on: windows-latest
     steps:
+      - name: Limit parallelism for dry runs
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          "CARGO_BUILD_JOBS=2", "RUST_TEST_THREADS=1", "RAYON_NUM_THREADS=2", "CMAKE_BUILD_PARALLEL_LEVEL=2" >> $env:GITHUB_ENV
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Read rust-version

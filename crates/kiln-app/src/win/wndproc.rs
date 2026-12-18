@@ -339,7 +339,7 @@ pub(super) fn fold_after<S>(
 /// news go a few times a second at most; the rest at once.
 pub(super) fn event_sync(event: &Event) -> SyncKind {
     match event {
-        Event::Preview(..) => SyncKind::Skip,
+        Event::Workflows(_) | Event::Preview(..) => SyncKind::Skip,
         Event::Job(_)
         | Event::Copying(_)
         | Event::TextScale

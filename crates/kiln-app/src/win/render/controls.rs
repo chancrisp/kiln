@@ -739,7 +739,7 @@ impl Draw<'_> {
         self.stroke(r, radius::LAYER, p.overlay_stroke);
         self.styled(
             title,
-            Style::new(Ramp::Subtitle).wrapping(),
+            Style::new(Ramp::Subtitle).heading().wrapping(),
             &l.title,
             p.text,
         )?;

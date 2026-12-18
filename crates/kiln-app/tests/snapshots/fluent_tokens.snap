@@ -438,6 +438,7 @@ subtitle = 20/28 600
 title = 28/36 600 tabular
 code = 600 uppercase tracking 0.02
 optical = Segoe UI Variable Small <= 12, Segoe UI Variable Text 13-19, Segoe UI Variable Display >= 20
+headings_and_codes = Bahnschrift
 ui_fallback = Segoe UI
 icons = Segoe Fluent Icons, Segoe MDL2 Assets
 icon_size = 16

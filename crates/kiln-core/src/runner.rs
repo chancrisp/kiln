@@ -25,8 +25,18 @@ pub struct JobId(pub u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobKind {
-    Convert { input: PathBuf, target: String },
-    Tool { tool: Tool, inputs: Vec<PathBuf> },
+    Convert {
+        input: PathBuf,
+        target: String,
+    },
+    Tool {
+        tool: Tool,
+        inputs: Vec<PathBuf>,
+    },
+    Workflow {
+        input: PathBuf,
+        flow: Arc<crate::workflow::Workflow>,
+    },
 }
 
 /// What a failed job tells the user: one plain line, and the engine's
@@ -168,6 +178,12 @@ impl JobKind {
                 source: ext(input),
                 target: target.clone(),
                 paths: vec![input.clone(), input.with_extension(target)],
+            },
+            JobKind::Workflow { input, flow } => Doing {
+                verb: "run",
+                source: ext(input),
+                target: flow.name.clone(),
+                paths: vec![input.clone()],
             },
             JobKind::Tool { tool, inputs } => {
                 let source = inputs.first().map(ext).unwrap_or_default();
@@ -701,6 +717,9 @@ fn audio_halves(kiln: &Kiln, kind: &JobKind) -> usize {
 /// FFmpeg encodes, 2 for LibreOffice or Office, 1 for anything else. A video Kiln
 /// writes itself is weighed by the sorter, once it knows the lane.
 fn weight_of(kiln: &Kiln, kind: &JobKind) -> usize {
+    if matches!(kind, JobKind::Workflow { .. }) {
+        return WHOLE;
+    }
     let JobKind::Convert { input, target } = kind else {
         return 1;
     };
@@ -827,6 +846,9 @@ fn run(me: &Shared, job: Job, slots: Option<&Slots>) {
                     engine = Some(name);
                     files
                 }),
+            JobKind::Workflow { input, flow } => {
+                flow.run(kiln, input, &job.options, &mut progress, &job.cancel)
+            }
             JobKind::Tool { tool, inputs } => {
                 kiln.run_tool_with(*tool, inputs, &job.options, &mut progress, &job.cancel)
             }

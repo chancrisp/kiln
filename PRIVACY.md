@@ -17,6 +17,9 @@ The helper apps Kiln can use (FFmpeg, Pandoc, LibreOffice and Calibre) run on yo
 | What | Where | Removed when Kiln is uninstalled? |
 |---|---|---|
 | Settings | `%APPDATA%\Kiln\settings.toml` | No |
+| Saved workflows and previous versions, including deleted workflows | `%APPDATA%\Kiln\workflows` | No |
+| Folder rules you choose to remember, including input and output paths, file type, workflow steps and history preference | `%LOCALAPPDATA%\Kiln\folder-rules.toml` | No |
+| Batch history you choose to save, including file paths, file IDs, sizes, times, settings and results | `%LOCALAPPDATA%\Kiln\workflow-history` | No |
 | Converted files on their way to their folder, and any Kiln couldn't save yet (it tries again at the next start) | `%LOCALAPPDATA%\Kiln\held`, or a hidden `.kiln-held` folder at the top of the drive the original is on | No |
 | The log, `kiln.log` and `kiln.1.log`, 2 MB at most. A line can name a file or folder Kiln couldn't handle. | `%LOCALAPPDATA%\Kiln\logs` | No |
 | A crash report, `crash-<date>-<time>-<process id>.txt`, with the error, a backtrace and Kiln's version; the newest 10 are kept | `%LOCALAPPDATA%\Kiln\logs` | No |

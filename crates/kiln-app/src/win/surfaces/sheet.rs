@@ -324,6 +324,15 @@ impl Sheet {
         sheet
     }
 
+    pub(in crate::win) fn workflow_step(
+        &self,
+        settings: &crate::settings::Settings,
+    ) -> kiln_core::workflow::WorkflowStep {
+        kiln_core::workflow::WorkflowStep::convert(
+            &self.to.ext,
+            &settings.options_with(self.quality),
+        )
+    }
     /// The files it converts.
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths

@@ -29,6 +29,9 @@ pub fn extension_of(path: &Path) -> Option<String> {
 
 /// The text of a format's entry: its name as the app shows it.
 pub fn label(format: &str) -> String {
+    if format == "workflows" {
+        return "Workflows…".into();
+    }
     format.to_ascii_uppercase()
 }
 

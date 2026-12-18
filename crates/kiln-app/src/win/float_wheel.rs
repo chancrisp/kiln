@@ -358,6 +358,7 @@ struct Choices {
 
 struct Files {
     paths: Vec<PathBuf>,
+    estimates: std::collections::BTreeMap<String, u64>,
     /// Their kind, for the hub's icon.
     kind: Option<kiln_core::Kind>,
     convert: Choices,
@@ -753,23 +754,58 @@ impl FloatWheel {
     /// as the in-window wheel has them, the rest in More), and
     /// bloom. The same files again change nothing.
     pub fn files_arrived(&mut self, paths: Vec<PathBuf>, kiln: &Kiln, available: &Availability) {
+        self.files_with_workflows(
+            paths,
+            kiln,
+            available,
+            &Default::default(),
+            Default::default(),
+        );
+    }
+
+    pub(super) fn files_with_workflows(
+        &mut self,
+        paths: Vec<PathBuf>,
+        kiln: &Kiln,
+        available: &Availability,
+        flows: &super::workflows::Catalog,
+        estimates: std::collections::BTreeMap<String, u64>,
+    ) {
         let mut ui = self.shared.ui.borrow_mut();
         if ui.files.as_ref().is_some_and(|f| f.paths == paths) {
             return;
         }
-        let (convert, tools) = (
+        let (mut convert, tools) = (
             choices_for(WheelKind::Convert, kiln, available, &paths),
             choices_for(WheelKind::Tools, kiln, available, &paths),
         );
+        wheel::include_workflows(kiln, &paths, flows, &mut convert.items, &mut convert.flyout);
         let kind = wheel::source_kind(kiln, &paths);
         ui.entered = true;
         ui.files = Some(Files {
+            estimates,
             paths,
             kind,
             convert,
             tools,
         });
         ui.bloom();
+    }
+
+    pub fn update_estimates(
+        &self,
+        path: &std::path::Path,
+        estimates: &std::collections::BTreeMap<String, u64>,
+    ) {
+        let mut ui = self.shared.ui.borrow_mut();
+        if let Some(f) = ui
+            .files
+            .as_mut()
+            .filter(|f| matches!(f.paths.as_slice(),[only] if only==path))
+        {
+            f.estimates.clone_from(estimates);
+            ui.kick();
+        }
     }
 
     /// Whether `path` is one of the dragged files.
@@ -785,11 +821,20 @@ impl FloatWheel {
     /// already shown keeps its place and loses only what is gone; More
     /// shuts and nothing stays lit.
     pub fn restock(&mut self, kiln: &Kiln, available: &Availability) {
+        self.restock_workflows(kiln, available, &Default::default());
+    }
+    pub(super) fn restock_workflows(
+        &mut self,
+        kiln: &Kiln,
+        available: &Availability,
+        flows: &super::workflows::Catalog,
+    ) {
         let mut ui = self.shared.ui.borrow_mut();
         let Some(paths) = ui.files.as_ref().map(|f| f.paths.clone()) else {
             return;
         };
-        let convert = choices_for(WheelKind::Convert, kiln, available, &paths);
+        let mut convert = choices_for(WheelKind::Convert, kiln, available, &paths);
+        wheel::include_workflows(kiln, &paths, flows, &mut convert.items, &mut convert.flyout);
         let tools = choices_for(WheelKind::Tools, kiln, available, &paths);
         if let Some(f) = ui.files.as_mut() {
             f.convert = convert;
@@ -1080,7 +1125,7 @@ impl Ui {
     /// What the hub says: as the wheel over Kiln's window says it, or R5's
     /// "No formats" or "No tools" when nothing fits the files (the reason
     /// is in the caption). `None` until files arrive. Files from another
-    /// app have no facts yet, so no estimate.
+    /// app acquire estimates as the existing inspection worker returns.
     fn hub(&self) -> Option<wheel::HubLines> {
         let f = self.files.as_ref()?;
         let w = self.wheel.as_ref()?;
@@ -1095,7 +1140,9 @@ impl Ui {
                 hint: String::new(),
             });
         }
-        Some(w.hub_lines(self.motion.hover, f.paths.len(), &|_| None))
+        Some(w.hub_lines(self.motion.hover, f.paths.len(), &|ext| {
+            f.estimates.get(ext).copied()
+        }))
     }
 
     fn caption(&self) -> Option<String> {

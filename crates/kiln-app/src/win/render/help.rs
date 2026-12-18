@@ -46,7 +46,7 @@ impl Draw<'_> {
         let mut drawn = Ok(());
         for piece in &placed {
             let (text, r, style, ink) = match *piece {
-                Placed::Heading(t, r) => (t, r, TextStyle::new(Ramp::BodyStrong), f.text),
+                Placed::Heading(t, r) => (t, r, TextStyle::new(Ramp::BodyStrong).heading(), f.text),
                 Placed::Keys(t, r) => (t, r, TextStyle::new(Ramp::Body), f.text),
                 Placed::What(t, r) => (
                     t,

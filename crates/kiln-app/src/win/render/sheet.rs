@@ -78,7 +78,12 @@ impl Draw<'_> {
                 self.styled(note, caption, &l.note_line(k), f.text)?;
             }
             if let Some(hd) = l.heading {
-                self.styled("Quality", Style::new(Ramp::BodyStrong), &hd, f.text)?;
+                self.styled(
+                    "Quality",
+                    Style::new(Ramp::BodyStrong).heading(),
+                    &hd,
+                    f.text,
+                )?;
             }
             for (i, parts) in l.radios.iter().enumerate() {
                 let c = l

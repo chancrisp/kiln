@@ -824,6 +824,8 @@ pub mod type_ramp {
     pub const SMALL_FAMILY: &str = "Segoe UI Variable Small";
     pub const TEXT_FAMILY: &str = "Segoe UI Variable Text";
     pub const DISPLAY_FAMILY: &str = "Segoe UI Variable Display";
+    /// Kiln's headings and uppercase file types, when available on this PC.
+    pub const HEADING_FAMILY: &str = "Bahnschrift";
     /// Where Segoe UI Variable isn't installed (Windows 10).
     pub const UI_FALLBACK: &str = "Segoe UI";
     /// Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10.
@@ -1483,6 +1485,7 @@ pub fn describe() -> String {
         ty::optical_family(13.0),
         ty::optical_family(20.0)
     );
+    let _ = writeln!(s, "headings_and_codes = {}", ty::HEADING_FAMILY);
     let _ = writeln!(s, "ui_fallback = {}", ty::UI_FALLBACK);
     let _ = writeln!(s, "icons = {}", ty::ICON_FAMILIES.join(", "));
     let _ = writeln!(s, "icon_size = {}", ty::ICON_SIZE);

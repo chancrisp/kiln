@@ -17,6 +17,8 @@ mod deliver;
 pub mod roots;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use win::file_revision;
 
 pub use deliver::{
     deliver_into_with, deliver_left, deliver_with, kiln_results_in, log_deliveries_to, Delivery,

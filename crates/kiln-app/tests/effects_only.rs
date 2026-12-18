@@ -82,6 +82,18 @@ const ALLOWED_IN: &[(&str, &str, &str, &str)] = &[
         "the tray menu itself, which only the runner shows",
     ),
     (
+        "edit_menu.rs",
+        "popup",
+        "TrackPopupMenuEx(",
+        "the modal dialog's text menu runs after the effects runner has released App",
+    ),
+    (
+        "edit_menu.rs",
+        "popup",
+        "SetFocus(Some(h))",
+        "only the child edit that received the context-menu request, with no App borrowed",
+    ),
+    (
         "tray.rs",
         "show_menu",
         "TrackPopupMenuEx(",
@@ -89,9 +101,45 @@ const ALLOWED_IN: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "drag_out.rs",
-        "drag_files",
+        "transfer",
         "SHDoDragDrop(",
-        "the drag itself, which only the runner starts",
+        "the OLE transfer itself, performed by the workflow dialog after App is released",
+    ),
+    (
+        "workflows.rs",
+        "process",
+        "system::pick_folder(h,",
+        "an owned folder chooser inside Effect::Workflows, without a borrow of App",
+    ),
+    (
+        "workflows.rs",
+        "show",
+        "ShowWindow(w,",
+        "a child control inside Effect::Workflows, never the app window",
+    ),
+    (
+        "compare.rs",
+        "dialog",
+        "system::open_file(h,",
+        "the preview's play buttons inside the modal workflow effect",
+    ),
+    (
+        "controls.rs",
+        "picture",
+        "ShowWindow(hwnd, SW_SHOWNOACTIVATE)",
+        "paint a test resource at zero opacity without focus, input or a borrow of App",
+    ),
+    (
+        "controls.rs",
+        "built_workflow_dialog",
+        "DestroyWindow(",
+        "a test's private hidden resource windows, which have no App",
+    ),
+    (
+        "tips.rs",
+        "existing_tooltip_follows_every_palette_and_scale",
+        "DestroyWindow(tips.hwnd)",
+        "only this test's unowned, hidden tooltip, which holds no App",
     ),
     (
         "channel.rs",
@@ -265,6 +313,22 @@ fn an_allowed_call_is_allowed_only_in_its_own_function() {
     assert!(offending("system.rs", inside).is_empty());
     let elsewhere = "pub fn other(hwnd: HWND) {\n    let _ = ShowWindow(hwnd, SW_RESTORE);\n}\n";
     assert_eq!(offending("system.rs", elsewhere).len(), 1);
+    for (file, call) in [
+        ("workflows.rs", "system::pick_folder(h, title);"),
+        ("edit_menu.rs", "SetFocus(Some(h));"),
+        ("tips.rs", "DestroyWindow(tips.hwnd);"),
+        (
+            "edit_menu.rs",
+            "TrackPopupMenuEx(menu, flags, x, y, h, None);",
+        ),
+        ("compare.rs", "system::open_file(h, path);"),
+        ("drag_out.rs", "SHDoDragDrop(h);"),
+    ] {
+        assert_eq!(
+            offending(file, &format!("fn other() {{\n{call}\n}}")).len(),
+            1
+        );
+    }
     let menu = "fn handler() {\n    system::popup_menu(hwnd, &items, 0, 0);\n}\n";
     assert_eq!(offending("mod.rs", menu).len(), 1);
     let place = "fn grow(&mut self) {\n    effects::place_now(hwnd, p);\n}\n";

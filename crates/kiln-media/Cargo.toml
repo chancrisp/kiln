@@ -21,6 +21,7 @@ required-features = ["harness"]
 cc = "1"
 
 [dependencies]
+serde.workspace = true
 thiserror.workspace = true
 rubato = { version = "0.16.2", default-features = false }
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "aac", "alac", "flac", "vorbis", "wav", "aiff", "isomp4", "mkv", "ogg", "pcm"] }

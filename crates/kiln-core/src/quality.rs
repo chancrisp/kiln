@@ -19,7 +19,10 @@ use kiln_media::{tune as media_tune, Channels, Codec, SourceInfo, Target, Tune};
 use crate::registry::{Format, Kind};
 
 /// How hard to compress. Lossless targets ignore it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Preset {
     /// Noticeably smaller files; fine for sharing and previews.
     Small,
@@ -66,7 +69,10 @@ impl Preset {
 }
 
 /// A cap on picture size or frame rate.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Limit {
     /// Kiln decides for the target: the original for most, smaller for
     /// animated GIFs, which grow very large otherwise.
@@ -89,7 +95,8 @@ impl Limit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Quality {
     pub preset: Preset,
     /// For video, the height of a landscape picture in lines, as in
@@ -104,7 +111,7 @@ pub struct Quality {
     pub audio_kbps: Option<u32>,
     /// How Kiln's own engine writes sound: the slider's setting, Fit
     /// under, sample rate, channels and bit depth. The default follows
-    /// the preset. Set per job, never saved.
+    /// the preset. Only an explicit workflow carries this to another job.
     pub audio: Tune,
     /// How Kiln's own engine writes video: the slider's setting, Fit under,
     /// resolution, frame rate, codec, encoder and sound. The default follows
@@ -112,8 +119,8 @@ pub struct Quality {
     /// for the limits it leaves unset. The sound is re-encoded only when
     /// `video.sound` asks for it for this job (the sheet's Sound field, the
     /// command line's `--audio-kbps`); [`Quality::audio_kbps`], Settings'
-    /// saved audio default, never applies to video (R55). Set per job, never
-    /// saved.
+    /// saved audio default, never applies to video (R55). Only an explicit
+    /// workflow carries this to another job.
     pub video: VideoTune,
     /// Pixels per inch when PDF pages and slides become images.
     pub page_dpi: u32,

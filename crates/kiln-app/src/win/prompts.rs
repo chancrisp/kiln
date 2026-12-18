@@ -44,8 +44,8 @@ impl App {
     }
 
     /// Whether a prompt can open inside the window: it draws. After the
-    /// graphics device was lost again and again, a task dialog asks
-    /// instead (`system::ask`).
+    /// graphics device was lost again and again, a resource dialog asks
+    /// instead, with Windows' task dialog as a last resort.
     pub(super) fn asks_inside(&self) -> bool {
         #[cfg(test)]
         if self.draw_given_up_for_test {
@@ -57,7 +57,7 @@ impl App {
     /// The window stopped drawing while a prompt was open in it, or
     /// waiting: no one may ever see it there. It and those waiting are
     /// asked again, in order, as `Effect::Ask`, which a window that can't
-    /// draw hands to Windows' task dialog. Each stays counted as open
+    /// draw hands to the standalone dialog. Each stays counted as open
     /// from the queue on. Run after every message.
     pub(super) fn ask_elsewhere_if_undrawn(&mut self) {
         if self.prompts.ask_ui.is_none() || self.asks_inside() || self.ending() {

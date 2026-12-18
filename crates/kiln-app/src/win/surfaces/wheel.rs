@@ -166,7 +166,7 @@ impl WheelUi {
             .chain(self.wheel.more_items())
             .filter_map(|i| match &i.action {
                 ring::Action::Convert(ext) => Some(ext.clone()),
-                ring::Action::Tool(..) => None,
+                ring::Action::Tool(..) | ring::Action::Workflow(_) => None,
             })
             .collect();
         self.wheel.settable.retain(|e| offered.contains(e));

@@ -441,7 +441,8 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        if self.kiln.registry().format(&to).is_none() {
+        let workflows = to == "workflows";
+        if !workflows && self.kiln.registry().format(&to).is_none() {
             self.arrive(&paths);
             self.add_when_live(paths);
             return;
@@ -467,7 +468,15 @@ impl App {
         // asked, answered. What isn't listed by then isn't started.
         self.after_add_with(move |app, end| {
             if !end.cancelled {
-                app.start(action, paths, None);
+                if workflows {
+                    let added: Vec<_> = paths
+                        .into_iter()
+                        .filter(|p| app.files.index_of(p).is_some())
+                        .collect();
+                    app.edit_workflows(added);
+                } else {
+                    app.start(action, paths, None);
+                }
             }
         });
     }

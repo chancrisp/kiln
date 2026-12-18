@@ -96,7 +96,12 @@ impl Draw<'_> {
             b.title.w,
             line,
         );
-        self.styled(t.title, Style::new(Ramp::Caption), &text, Self::bar_ink(t))?;
+        self.styled(
+            t.title,
+            Style::new(Ramp::Caption).heading(),
+            &text,
+            Self::bar_ink(t),
+        )?;
         Ok(())
     }
 

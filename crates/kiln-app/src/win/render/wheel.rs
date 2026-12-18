@@ -264,6 +264,7 @@ impl WheelDraw<'_> {
                             wheel::MAKE_SMALLER_CAPTION,
                         ),
                         Action::Tool(t, _) => (wheel::glyph_for_tool(t), it.label.as_str()),
+                        Action::Workflow(_) => ('\u{e735}', it.label.as_str()),
                         Action::Convert(_) => {
                             (crate::theme::fluent::glyph::MORE, it.label.as_str())
                         }
@@ -453,7 +454,7 @@ impl WheelDraw<'_> {
                 let strong = std::slice::from_ref(&all);
                 self.styled(
                     title,
-                    Style::new(Ramp::Caption),
+                    Style::new(Ramp::Caption).heading(),
                     &h,
                     p.text_secondary,
                     strong,
@@ -475,6 +476,20 @@ impl WheelDraw<'_> {
                         let at = layout::centred_block(&words, h);
                         self.styled(what, style, &at, muted, &[])?;
                     }
+                }
+                Action::Workflow(flow) => {
+                    let g = Rect::new(x, r.y, GLYPH, r.h);
+                    self.glyph('\u{e735}', &g, GLYPH, muted);
+                    let name = Rect::new(words.x, r.y + 6.0, words.w, 20.0);
+                    self.styled(&flow.name, Style::new(Ramp::Body), &name, ink, &[])?;
+                    let note = Rect::new(words.x, r.y + 26.0, words.w, 32.0);
+                    self.styled(
+                        &flow.summary(),
+                        Style::new(Ramp::Caption).wrapping(),
+                        &note,
+                        muted,
+                        &[],
+                    )?;
                 }
                 Action::Tool(tool, kind) => {
                     let g = Rect::new(x, r.y, GLYPH, r.h);

@@ -48,7 +48,9 @@ use windows::Win32::UI::Shell::{
     IShellItemArray, SHStrDupW, ECF_HASSUBCOMMANDS, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
 };
 
-use crate::formats::{MOST_FORMATS, PARENT};
+use crate::formats::PARENT;
+// One extra command after the common formats opens the workflow chooser.
+const MOST_FORMATS: usize = crate::formats::MOST_FORMATS + 1;
 use crate::selection::{command_lines, label, Common};
 
 /// The menu's class: the manifest's COM server and its menu entry name this
@@ -180,10 +182,11 @@ fn read_selection(array: &IShellItemArray) -> Result<Selection> {
                 break;
             }
         }
-        Ok(Selection {
-            files,
-            formats: common.finish(),
-        })
+        let mut formats = common.finish();
+        if !formats.is_empty() {
+            formats.push("workflows");
+        }
+        Ok(Selection { files, formats })
     }
 }
 

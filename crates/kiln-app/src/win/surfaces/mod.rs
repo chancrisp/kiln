@@ -746,6 +746,24 @@ impl App {
             (
                 Layer::Sheet,
                 Input::Key {
+                    key: windows::Win32::UI::Input::KeyboardAndMouse::VK_S,
+                    ctrl: true,
+                    alt: false,
+                    shift: false,
+                },
+            ) => {
+                if !self.key_repeat {
+                    if let Some(sheet) = self.sheet.as_ref().filter(|s| s.is_open()) {
+                        let paths = sheet.paths().to_vec();
+                        let step = sheet.workflow_step(&self.prefs.settings);
+                        self.workflow_editor(paths, Some(step));
+                    }
+                }
+                Reply::Block
+            }
+            (
+                Layer::Sheet,
+                Input::Key {
                     key, shift, ctrl, ..
                 },
             ) => {

@@ -9,6 +9,7 @@ mod cell;
 mod channel;
 pub mod crash;
 
+pub mod drag_out;
 mod drop;
 mod effects;
 pub mod float_wheel;
@@ -44,6 +45,7 @@ mod uia;
 mod updates;
 mod wndproc;
 mod workers;
+mod workflows;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -261,6 +263,7 @@ struct Exported {
     /// Each held file and where it went, or `None` where it couldn't be
     /// saved.
     results: Vec<(PathBuf, Option<PathBuf>)>,
+    stamps: Vec<workflows::Stamp>,
     /// Those of them a cancel left held, whole: not saved, and not failed.
     cancelled: Vec<PathBuf>,
 }
@@ -378,7 +381,7 @@ fn move_out_with(
     (dest, fallback): (&Dest, Option<&Path>),
     progress: &mut dyn FnMut(&Path, u64, u64),
     cancel: &CancelToken,
-    left: &dyn Fn(&Path, &Path),
+    left: &mut dyn FnMut(&Path, &Path, &Path),
 ) -> (Vec<(PathBuf, Option<PathBuf>)>, Vec<PathBuf>) {
     let mut cancelled = vec![];
     let results = export_each(files, |f| {
@@ -402,7 +405,7 @@ fn move_out_with(
         match moved {
             Ok(to) => {
                 if let Some(dir) = f.parent() {
-                    left(dir, f);
+                    left(dir, f, &to);
                 }
                 Some(to)
             }
@@ -429,7 +432,7 @@ fn move_out(files: Vec<PathBuf>, dest: &Dest, held: &Path) -> Vec<(PathBuf, Opti
         (dest, None),
         &mut |_, _, _| {},
         &CancelToken::new(),
-        &|dir, f| left_holding(dir, f),
+        &mut |dir, f, _| left_holding(dir, f),
     );
     results.extend(others.into_iter().map(|f| (f, None)));
     results
@@ -938,6 +941,9 @@ struct App {
     /// tally for the finish notice, and the hand-off of what earlier runs
     /// left (`jobs`).
     work: Jobs,
+    workflows: workflows::Catalog,
+    workflow_state: workflows::State,
+    recent_steps: HashMap<PathBuf, kiln_core::workflow::WorkflowStep>,
     /// Looks inside listed files for suggestions, one at a time.
     inspector: Inspector,
     /// The engines suggestions are worked out with.
@@ -1158,23 +1164,28 @@ struct App {
 }
 
 /// A job's news as the runner's thread posts it: the event and, for a
-/// finished job, its results' sizes, read there and then.
+/// finished job, its results' sizes and identities, read there and then.
 struct JobNews {
     event: JobEvent,
-    sizes: Vec<(PathBuf, u64)>,
+    stamps: Vec<workflows::Stamp>,
 }
 
 impl JobNews {
     /// What the runner's thread posts for `event`.
     fn on_runner_thread(event: JobEvent) -> Self {
-        let sizes = match &event {
+        let stamps = match &event {
             JobEvent::Finished(_, Ok(outputs)) => outputs
                 .iter()
-                .filter_map(|p| Some((p.clone(), std::fs::metadata(p).ok()?.len())))
+                .filter_map(|p| {
+                    workflows::Stamp::read(p).ok().or_else(|| {
+                        let size = std::fs::metadata(p).ok()?.len();
+                        Some(workflows::Stamp::unverified(p, size))
+                    })
+                })
                 .collect(),
             _ => vec![],
         };
-        JobNews { event, sizes }
+        JobNews { event, stamps }
     }
 }
 
@@ -1902,7 +1913,7 @@ impl App {
         }
     }
 
-    /// Ask for files with the Windows Open dialog, and add them as a drop
+    /// Ask for files with the Kiln picker, and add them as a drop
     /// would. `keys`: a key asked, not the pointer.
     fn add_files(&mut self, keys: bool) {
         self.effect(Effect::PickFiles {
@@ -2339,6 +2350,7 @@ impl App {
     /// One event from the channel, to the handler its message had.
     fn on_event(&mut self, event: Event) {
         match event {
+            Event::Workflows(flows) => self.workflows = flows,
             Event::Job(news) => self.on_job_news(news),
             Event::Update(reply) => {
                 self.update = UpdateState::from_reply(&reply);
@@ -2396,9 +2408,13 @@ impl App {
     /// A job's news from the runner's thread: its results' sizes, then
     /// the event.
     fn on_job_news(&mut self, news: JobNews) {
-        if !news.sizes.is_empty() {
-            // A result written where an older one was has its new size.
-            self.work.result_sizes.extend(news.sizes);
+        if let JobEvent::Finished(_, Ok(paths)) = &news.event {
+            for p in paths {
+                self.work.results.remove(p);
+            }
+            for stamp in news.stamps {
+                self.work.results.insert(stamp.path.clone(), stamp);
+            }
             self.panel_stale();
         }
         self.on_job(news.event);
@@ -2738,7 +2754,12 @@ impl App {
                     }));
                 }
             };
-            let left = |dir: &Path, file: &Path| {
+            let mut stamps = vec![];
+            let mut left = |dir: &Path, file: &Path, to: &Path| {
+                stamps.push(
+                    workflows::Stamp::read(to)
+                        .unwrap_or_else(|_| workflows::Stamp::unverified(to, 0)),
+                );
                 notes.send(Note::Left {
                     dir: dir.to_path_buf(),
                     file: file.to_path_buf(),
@@ -2749,10 +2770,11 @@ impl App {
                 (&dest, fallback.as_deref()),
                 &mut progress,
                 &stop,
-                &left,
+                &mut left,
             );
             wake.send(Event::Exported(Exported {
                 id,
+                stamps,
                 folder: to,
                 results,
                 cancelled,
@@ -2864,6 +2886,17 @@ impl App {
             .filter_map(|(f, _)| f.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .collect();
+        // A move across volumes produces a new file ID. Never promote
+        // a later read of the destination into a trusted baseline.
+        for (from, to) in &ex.results {
+            if let Some(to) = to {
+                self.work.results.remove(from);
+                self.work.results.remove(to);
+            }
+        }
+        for stamp in ex.stamps {
+            self.work.results.insert(stamp.path.clone(), stamp);
+        }
         let saved = self.exported(&ex.folder, (ex.results, ex.cancelled), export.beside);
         if let Some(feeds) = export.beside {
             self.save_done(feeds, ex.id);
@@ -2964,12 +2997,7 @@ impl App {
         if !moved.is_empty() {
             self.last_export = Some(folder.to_path_buf());
         }
-        // A result keeps its size where it went.
-        for (from, to) in &moved {
-            if let Some(size) = self.work.result_sizes.remove(from) {
-                self.work.result_sizes.insert(to.clone(), size);
-            }
-        }
+
         record_export(
             &mut self.files,
             &mut self.notes,
@@ -3402,6 +3430,9 @@ impl App {
         // What the inspect thread's Kiln found in the sound: a video with
         // none loses its audio formats. Neither step reads the disk.
         self.kiln.learn(&found.path, &found.facts);
+        if let Some(fw) = self.float.as_mut() {
+            fw.update_estimates(&found.path, &found.facts.estimates);
+        }
         // A Make smaller or Resize dialog open on this file follows its
         // picture size; `drive_tool` asks for the estimate again if that
         // changed what it asks.
@@ -3426,17 +3457,24 @@ impl App {
                 .map(|w| w.paths().to_vec());
             if let Some(paths) = open {
                 let files = &self.files;
-                let (items, flyout) =
+                let (mut items, mut flyout) =
                     wheel::offering(WheelKind::Convert, &self.kiln, &available, &paths, &|p| {
                         files.has_subtitles(p)
                     });
+                wheel::include_workflows(
+                    &self.kiln,
+                    &paths,
+                    &self.workflows,
+                    &mut items,
+                    &mut flyout,
+                );
                 if let Some(w) = self.wheel.as_mut() {
                     w.restock(items, flyout);
                 }
             }
             // So does the floating wheel a drag holds it on.
             if let Some(fw) = self.float.as_mut().filter(|fw| fw.holds(&found.path)) {
-                fw.restock(&self.kiln, &available);
+                fw.restock_workflows(&self.kiln, &available, &self.workflows);
             }
             self.invalidate();
         }
@@ -3526,6 +3564,9 @@ impl App {
             wheel::offering(kind, &self.kiln, self.available(), paths, &|p| {
                 files.has_subtitles(p)
             });
+        if kind == WheelKind::Convert && !self.any_cut_short(paths) {
+            wheel::include_workflows(&self.kiln, paths, &self.workflows, &mut items, &mut flyout);
+        }
         if self.any_cut_short(paths) {
             let format = |i: &wheel::Item| !matches!(i.action, Action::Tool(..));
             items.retain(format);
@@ -3752,7 +3793,12 @@ impl App {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let stamps = files
+            .iter()
+            .filter_map(|f| self.work.results.get(f).cloned())
+            .collect();
         self.effect(Effect::Recycle {
+            stamps,
             files,
             then: Box::new(move |app, gone| {
                 if gone && app.files.back_to_ready(&path) {
@@ -3827,7 +3873,9 @@ impl App {
         // back to the list.
         self.button_focus = None;
         let items = if rows.is_empty() {
-            ways_in::list_menu(system::clipboard_has_files())
+            let mut items = ways_in::list_menu(system::clipboard_has_files());
+            items.push(MenuItem::Workflows);
+            items
         } else {
             let paths = self.paths_of(&rows);
             // A file the look on adding ruled out, such as a JPG cut short,
@@ -3874,7 +3922,15 @@ impl App {
                 _ => false,
             };
             let items = ways_in::with_smaller(ways_in::menu_items(&states, &wheels), smaller);
-            ways_in::with_recycle(ways_in::with_options(items, options), recycle)
+            let mut items = ways_in::with_recycle(ways_in::with_options(items, options), recycle);
+            if checked {
+                let at = items
+                    .iter()
+                    .position(|item| matches!(item, MenuItem::Separator | MenuItem::Remove))
+                    .unwrap_or(items.len());
+                items.insert(at, MenuItem::Workflows);
+            }
+            items
         };
         let at_dips = match (at, focus) {
             (Some((x, y)), _) => self.screen_dips(x, y),
@@ -4019,6 +4075,7 @@ impl App {
         match (item, rows) {
             (MenuItem::AddFiles, _) => self.add_files(keyboard),
             (MenuItem::Paste, _) => self.paste(keyboard),
+            (MenuItem::Workflows, _) => self.edit_workflows(self.paths_of(rows)),
             (_, []) => {}
             (MenuItem::Wheel(kind), _) => {
                 // For the selection, with the side pane showing: its list,
@@ -4113,7 +4170,7 @@ impl App {
             .chain(wheel.more_items())
             .filter_map(|i| match &i.action {
                 Action::Convert(ext) => Some(ext.as_str()),
-                Action::Tool(..) => None,
+                Action::Tool(..) | Action::Workflow(_) => None,
             })
             .filter(|ext| {
                 self.sheet_formats(paths, ext)
@@ -4348,9 +4405,9 @@ impl App {
     fn apply_theme(&mut self) {
         if self.prefs.restyle() {
             style_frame(self.hwnd, dark(&self.prefs.palette), self.prefs.backdrop);
-            // Tips and the frame's tooltips follow the theme's base too.
+            // A held tooltip also follows a theme switch.
             if let Some(t) = &self.tips {
-                t.set_dark(dark(&self.prefs.palette));
+                t.set_palette(&self.prefs.palette);
             }
         }
         let p = self.prefs.palette;
@@ -5381,7 +5438,14 @@ impl App {
                         return;
                     }
                     if let Some(mut fw) = app.float.take() {
-                        fw.files_arrived(paths, &app.kiln, app.available());
+                        let estimates = app.estimates_for(&paths);
+                        fw.files_with_workflows(
+                            paths,
+                            &app.kiln,
+                            app.available(),
+                            &app.workflows,
+                            estimates,
+                        );
                         app.float = Some(fw);
                     }
                 });
@@ -6545,6 +6609,10 @@ fn jobs_for(
                     input: group[0].clone(),
                     target: ext.clone(),
                 },
+                Action::Workflow(flow) => JobKind::Workflow {
+                    input: group[0].clone(),
+                    flow: flow.clone(),
+                },
                 Action::Tool(tool, _) => JobKind::Tool {
                     tool: *tool,
                     inputs: group.clone(),
@@ -7118,6 +7186,7 @@ fn job_files_and_target(paths: &[PathBuf], action: &Action) -> String {
         .join(", ");
     let target = match action {
         Action::Convert(ext) => ext.to_ascii_uppercase(),
+        Action::Workflow(f) => f.name.clone(),
         Action::Tool(t, _) => t.id().to_owned(),
     };
     format!("{input} -> {target}")
@@ -7147,15 +7216,22 @@ fn failed_job_line(paths: &[PathBuf], action: &Action, e: &JobError) -> String {
     line
 }
 
-/// Show a plain error dialog for a failure that stops the app.
+/// Fatal startup failures can precede both the window and the renderer.
 pub fn fatal(e: &windows::core::Error) {
-    let text = HSTRING::from(format!(
-        "Kiln couldn't start: {}\n\nError code {:#010X}.",
+    let text = format!(
+        "Kiln couldn't start: {}\r\n\r\nError code {:#010X}.",
         e.message(),
         e.code().0
-    ));
-    unsafe {
-        MessageBoxW(None, &text, w!("Kiln"), MB_OK | MB_ICONERROR);
+    );
+    startup_message(&text, MB_ICONERROR);
+}
+
+fn startup_message(text: &str, icon: MESSAGEBOX_STYLE) {
+    if !workflows::notice::startup(text) {
+        // If even a resource dialog cannot be created, still show the reason.
+        unsafe {
+            MessageBoxW(None, &HSTRING::from(text), w!("Kiln"), MB_OK | icon);
+        }
     }
 }
 
@@ -7214,9 +7290,7 @@ pub fn run() -> Result<()> {
         // said so, rather than run a second Kiln over the same settings
         // and results.
         handoff::Claim::Refused => {
-            let text = HSTRING::from(handoff::REFUSED);
-            // SAFETY: a plain message box with no owner.
-            unsafe { MessageBoxW(None, &text, w!("Kiln"), MB_OK | MB_ICONINFORMATION) };
+            startup_message(handoff::REFUSED, MB_ICONINFORMATION);
             return Ok(());
         }
     };
@@ -7444,7 +7518,7 @@ fn run_window(mut files: Vec<PathBuf>, mut to: Option<String>, hidden: bool) -> 
     set_up(&mut |app| {
         app.tips = tips.take();
         if let Some(t) = &app.tips {
-            t.set_dark(dark(&app.prefs.palette));
+            t.set_palette(&app.prefs.palette);
         }
         // The engines are looked for from the start, off this thread, and
         // waited for at most `ENGINES_WAIT_MS`.
@@ -7865,12 +7939,16 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
         autostart,
     } = start;
     tell_writes(&mut settings_store, &wake);
+    workflows::refresh(&kiln, &wake);
     Ok(App {
         hwnd,
         wake: wake.clone(),
         inbox,
         later: VecDeque::new(),
         woke: SyncKind::Skip,
+        workflows: vec![],
+        workflow_state: Default::default(),
+        recent_steps: HashMap::new(),
         kiln,
         work: Jobs {
             runner,
@@ -7884,7 +7962,7 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
             tally_pending: HashSet::new(),
             tally_saves: model::Saves::default(),
             notice_row: None,
-            result_sizes: HashMap::new(),
+            results: HashMap::new(),
             delivering: None,
             delivered: None,
             info_after: None,
@@ -8538,7 +8616,7 @@ mod tests {
     fn job_news() -> super::Event {
         super::Event::Job(super::JobNews {
             event: kiln_core::JobEvent::Notes(kiln_core::JobId(1), vec![]),
-            sizes: vec![],
+            stamps: vec![],
         })
     }
 
@@ -9678,7 +9756,7 @@ mod tests {
             (&Dest::Into(out.path().join("gone")), Some(&fallback)),
             &mut |_, _, _| {},
             &CancelToken::new(),
-            &|dir, f| left_holding(dir, f),
+            &mut |dir, f, _| left_holding(dir, f),
         );
         assert_eq!(moved, [(b, Some(fallback.join("b.jpg")))]);
         assert!(cancelled.is_empty());
@@ -9791,7 +9869,7 @@ mod tests {
             (&dest, None),
             &mut |_, _, _| {},
             &cancel,
-            &|_, _| {},
+            &mut |_, _, _| {},
         );
         assert_eq!(
             results,
@@ -9851,7 +9929,7 @@ mod tests {
                 }
             },
             &cancel,
-            &|_, _| {},
+            &mut |_, _, _| {},
         );
         assert_eq!(results, [(held.clone(), None)]);
         assert_eq!(cancelled, std::slice::from_ref(&held));
@@ -9871,7 +9949,7 @@ mod tests {
             (&Dest::Into(dest.clone()), None),
             &mut |_, done, total| last = (done, total),
             &CancelToken::new(),
-            &|_, _| {},
+            &mut |_, _, _| {},
         );
         let saved = dest.join("clip.mp4");
         assert_eq!(results, [(held.clone(), Some(saved.clone()))]);
@@ -9956,7 +10034,7 @@ mod tests {
             (&Dest::Into(dir.clone()), Some(&fallback)),
             &mut |_, _, _| {},
             &CancelToken::new(),
-            &|dir, f| left_holding(dir, f),
+            &mut |dir, f, _| left_holding(dir, f),
         );
         let to = fallback.join("photo.webp");
         assert_eq!(results, vec![(held.clone(), Some(to.clone()))]);

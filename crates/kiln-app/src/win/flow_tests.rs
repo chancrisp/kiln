@@ -389,6 +389,7 @@ fn a_close_waiting_on_a_save_that_keeps_its_result_says_why_kiln_stays_open() {
         // result, and the footer says why instead of still saying it will
         // close.
         app.on_exported(Exported {
+            stamps: vec![],
             id: 7,
             folder: PathBuf::from(r"E:\DCIM"),
             results: vec![(held.clone(), None)],
@@ -425,6 +426,7 @@ fn a_close_waiting_on_a_save_that_was_cancelled_stops_saying_kiln_will_close() {
         // The save was cancelled: the result is kept, nothing went wrong,
         // and Kiln stays open, so the footer no longer says it will close.
         app.on_exported(Exported {
+            stamps: vec![],
             id: 7,
             folder: PathBuf::from(r"E:\DCIM"),
             results: vec![(held.clone(), None)],
@@ -1083,10 +1085,13 @@ fn a_running_rows_progress_is_presented_alone_and_anything_else_presents_the_win
 #[cfg(debug_assertions)]
 #[test]
 fn the_render_caches_start_again_with_a_new_device_scale_or_theme() {
+    // Cache reuse compares identical geometry. Two consecutive frames of
+    // the opening slide can round to the same position, then move again.
+    let _off = animations_off();
     let rig = Rig::new();
     show_off_screen(rig.hwnd);
     rig.send(WM_PAINT, 0);
-    // Frames until the window's own settling (its size, the first slides)
+    // Frames until the window's own settling (its initial size)
     // has stopped adding layouts: only then is "as it was" the same boxes.
     let mut seen = 0;
     for n in 0..40 {
@@ -1395,6 +1400,99 @@ fn a_new_job_on_a_row_holding_a_result_asks_nothing_and_keeps_it() {
         app.work.runner.cancel_all();
     });
     assert_eq!(std::fs::read(&held).unwrap(), b"first");
+}
+
+#[test]
+fn a_pinned_workflow_drop_runs_every_step_and_only_saves_the_final_files() {
+    use kiln_core::workflow::{Workflow, WorkflowStep};
+    let rig = empty_rig();
+    let original = include_bytes!("../../../../tests/fixtures/photo.png");
+    let inputs = ["first.png", "second.png"].map(|name| rig.dir.path().join(name));
+    for p in &inputs {
+        std::fs::write(p, original).unwrap();
+    }
+    let flow = Arc::new(Workflow::new(
+        "Web copies".to_owned(),
+        vec![
+            WorkflowStep::convert("jpg", &Default::default()),
+            WorkflowStep::convert("webp", &Default::default()),
+        ],
+        true,
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    rig.app(|app| {
+        // Use the real one-worker completion path. The rig keeps settings,
+        // holding files and all notifications inside this test.
+        let wake = app.wake.clone();
+        let first = std::sync::atomic::AtomicBool::new(true);
+        app.work.runner = Runner::new(app.kiln.clone(), 1, move |ev| {
+            let news = JobNews::on_runner_thread(ev);
+            if matches!(news.event, JobEvent::Finished(..))
+                && !first.swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                let _ = tx.send(news);
+            } else {
+                wake.send(Event::Job(news));
+            }
+        });
+        app.workflows = vec![flow.clone()];
+        let (ring, _) = app.offering_for(WheelKind::Convert, &inputs);
+        assert_eq!(ring[0].action, Action::Workflow(flow.clone()));
+        app.drop_landed(inputs.to_vec(), wheel::pick_item(&ring[0]));
+    });
+    // Hold back just the second completion so we can replace the first
+    // delivered result before the app records the whole batch.
+    assert!(pump_until(&rig, Duration::from_secs(12), |app| {
+        inputs.iter().any(|p| {
+            app.files
+                .index_of(p)
+                .is_some_and(|i| !app.recyclable(i).is_empty())
+        })
+    }));
+    let [mut replaced, mut untouched] = inputs.clone().map(|p| p.with_extension("webp"));
+    if !replaced.exists() {
+        std::mem::swap(&mut replaced, &mut untouched);
+    }
+    assert!(!untouched.exists());
+    let original_copy = rig.dir.path().join("original.webp");
+    std::fs::rename(&replaced, &original_copy).unwrap();
+    std::fs::copy(&original_copy, &replaced).unwrap();
+    let news = rx.recv_timeout(Duration::from_secs(12)).unwrap();
+    rig.app(|app| app.on_job_news(news));
+    let saved = pump_until(&rig, Duration::from_secs(12), |app| {
+        inputs.iter().all(|path| {
+            app.files
+                .index_of(path)
+                .is_some_and(|i| !app.recyclable(i).is_empty())
+        })
+    });
+    rig.app(|app| {
+        assert!(
+            saved,
+            "jobs left: {}, rows: {:?}",
+            app.work.jobs.len(),
+            app.files
+                .entries()
+                .iter()
+                .map(|e| &e.job)
+                .collect::<Vec<_>>()
+        );
+        assert!(app.sheet.is_none() && app.wheel.is_none());
+        for path in &inputs {
+            let i = app.files.index_of(path).unwrap();
+            assert_eq!(app.recyclable(i), [path.with_extension("webp")]);
+            assert!(path.with_extension("webp").is_file());
+            assert!(!path.with_extension("jpg").exists());
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+    });
+    assert!(pump_until(&rig, Duration::from_secs(3), |app| {
+        app.workflow_state.latest_outputs().is_some()
+    }));
+    assert_eq!(
+        rig.app(|app| app.workflow_state.latest_outputs()).unwrap(),
+        [untouched]
+    );
 }
 
 #[test]

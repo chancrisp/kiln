@@ -71,6 +71,7 @@ mod wheel;
 pub use self::ask::AskView;
 pub use self::controls::MenuLine;
 use self::draw::*;
+pub(super) use self::list::kind_glyph;
 use self::list::*;
 pub use self::title_bar::TitleView;
 pub use self::wheel::{draw_wheel_on, WheelResources};
@@ -772,13 +773,10 @@ impl Renderer {
     /// Body, run wrapped to `width`.
     pub fn dialog_text_heights(&self, title: &str, text: Option<&str>, width: f32) -> (f32, f32) {
         use crate::win::text::{Ramp, Style};
-        let h = |s: &str, ramp: Ramp| {
-            self.text
-                .styled_height(s, Style::new(ramp), self.zoom, width)
-        };
+        let h = |s: &str, style: Style| self.text.styled_height(s, style, self.zoom, width);
         (
-            h(title, Ramp::Subtitle),
-            text.map_or(0.0, |t| h(t, Ramp::Body)),
+            h(title, Style::new(Ramp::Subtitle).heading()),
+            text.map_or(0.0, |t| h(t, Style::new(Ramp::Body))),
         )
     }
 

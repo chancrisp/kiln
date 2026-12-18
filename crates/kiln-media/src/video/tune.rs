@@ -33,7 +33,10 @@ impl VideoTarget {
 }
 
 /// The codec the picture is written in when it is encoded.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VCodec {
     #[default]
     H264,
@@ -41,7 +44,10 @@ pub enum VCodec {
 }
 
 /// Which encoder writes the picture.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum EncoderChoice {
     #[default]
     Automatic,
@@ -50,7 +56,8 @@ pub enum EncoderChoice {
 }
 
 /// What a sink should do with the picture.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum VideoSetting {
     /// Copy the picture as it is when the rules allow it, else encode at the
     /// highest quality step.
@@ -62,7 +69,10 @@ pub enum VideoSetting {
 }
 
 /// What happens to the sound.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SoundChoice {
     /// Copy it when the target holds its codec, else encode it (AAC for MP4,
     /// MOV and M4V, Opus for MKV) at the bitrate of the tune's
@@ -79,7 +89,10 @@ pub enum SoundChoice {
 
 /// The owner's tuning for one conversion. `None` setting means "follow the
 /// default".
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(default, deny_unknown_fields)]
 pub struct VideoTune {
     pub setting: Option<VideoSetting>,
     pub fit_bytes: Option<u64>,

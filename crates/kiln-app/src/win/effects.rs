@@ -35,6 +35,11 @@ pub(super) type Answer<T> = Box<dyn FnOnce(&mut App, T)>;
 
 /// One thing the window does with `App` let go.
 pub(super) enum Effect {
+    Workflows {
+        editor: Box<super::workflows::Editor>,
+        palette: Box<FluentPalette>,
+        then: Answer<super::workflows::Choice>,
+    },
     // Each of these runs a message loop of its own.
     /// The prompt, inside the window (`surfaces::Ask`).
     Ask {
@@ -104,6 +109,7 @@ pub(super) enum Effect {
     /// whether every one went.
     Recycle {
         files: Vec<PathBuf>,
+        stamps: Vec<super::workflows::Stamp>,
         then: Answer<bool>,
     },
     // Each of these sends messages straight back to the window.
@@ -162,6 +168,7 @@ impl Effect {
             Effect::Ask { .. }
                 | Effect::PickFolder { .. }
                 | Effect::PickProgram { .. }
+                | Effect::Workflows { .. }
                 | Effect::PickFiles { .. }
                 | Effect::TrayMenu { .. }
                 | Effect::Open { .. }
@@ -183,6 +190,7 @@ impl Effect {
             Effect::Ask { .. }
                 | Effect::PickFolder { .. }
                 | Effect::PickProgram { .. }
+                | Effect::Workflows { .. }
                 | Effect::PickFiles { .. }
                 | Effect::TrayMenu { .. }
         )
@@ -194,6 +202,7 @@ impl Effect {
             Effect::Ask { .. } => "ask",
             Effect::PickFolder { .. } => "pick folder",
             Effect::PickProgram { .. } => "pick program",
+            Effect::Workflows { .. } => "workflows",
             Effect::PickFiles { .. } => "pick files",
 
             Effect::TrayMenu { .. } => "tray menu",
@@ -429,6 +438,12 @@ fn answered<T: 'static>(then: Answer<T>, answer: T) -> Done {
 
 /// Make `effect`'s call, with `App` let go.
 fn perform(effect: Effect, hwnd: HWND, cell: &AppCell) -> Done {
+    // Copy the theme before entering a nested modal loop. No App borrow
+    // survives the call to the picker.
+    let picker_theme = || {
+        cell.with(|app| app.prefs.palette)
+            .map(super::workflows::DialogTheme::enter)
+    };
     #[cfg(test)]
     let effect = match script::stand_in(effect, hwnd) {
         Ok(done) => return done,
@@ -436,25 +451,43 @@ fn perform(effect: Effect, hwnd: HWND, cell: &AppCell) -> Done {
     };
     match effect {
         // Inside the window, as its top layer, answered there
-        // (`App::answer_ask`); Windows' task dialog only for a window that
+        // (`App::answer_ask`); a themed resource dialog for a window that
         // can't draw.
         Effect::Ask { prompt, then } => {
             if cell.with(|app| app.asks_inside()) == Some(true) {
                 Some(Box::new(move |app| app.open_ask(prompt, then)))
             } else {
-                answered(then, system::ask(hwnd, &prompt))
+                let button = cell
+                    .with(|app| app.prefs.palette)
+                    .and_then(|p| super::workflows::notice::ask(hwnd, &prompt, p))
+                    .unwrap_or_else(|| system::ask(hwnd, &prompt));
+                answered(then, button)
             }
         }
+        Effect::Workflows {
+            editor,
+            palette,
+            then,
+        } => answered(then, editor.show(hwnd, *palette)),
         Effect::PickFolder { title, start, then } => {
+            let _theme = picker_theme();
             let picked = match &start {
                 Some(start) => system::pick_folder_in(hwnd, &title, start),
                 None => system::pick_folder(hwnd, &title),
             };
             answered(then, picked)
         }
-        Effect::PickProgram { title, then } => answered(then, system::pick_program(hwnd, &title)),
+        Effect::PickProgram { title, then } => {
+            let _theme = picker_theme();
+            answered(then, system::pick_program(hwnd, &title))
+        }
         Effect::PickFiles { title, start, then } => {
-            answered(then, system::pick_files(hwnd, &title, start.as_deref()))
+            let _theme = picker_theme();
+            let catalog = cell.with(|app| app.kiln.clone());
+            answered(
+                then,
+                system::pick_files(hwnd, &title, start.as_deref(), catalog),
+            )
         }
 
         // Kiln's own small window, which stays up beside the window: it
@@ -504,7 +537,18 @@ fn perform(effect: Effect, hwnd: HWND, cell: &AppCell) -> Done {
             files,
             then,
         } => answered(then, system::show_in_folder(&folder, &files).is_ok()),
-        Effect::Recycle { files, then } => answered(then, system::recycle(hwnd, &files)),
+        Effect::Recycle {
+            files,
+            stamps,
+            then,
+        } => {
+            let unchanged = files.len() == stamps.len()
+                && stamps
+                    .iter()
+                    .zip(&files)
+                    .all(|(s, path)| &s.path == path && s.matches());
+            answered(then, unchanged && system::recycle(hwnd, &files))
+        }
         Effect::Clipboard { text, then } => answered(then, system::set_clipboard(hwnd, &text)),
         Effect::Tips { tools, dpi, pop } => {
             // Out of `App` while it syncs: the control's notice finds no

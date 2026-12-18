@@ -684,22 +684,7 @@ impl Settings {
     /// never write into the same one. This runs on the calling thread; the
     /// app saves through [`Store`], whose writer thread calls it.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let (tmp, mut file) = new_temp(|| temp_beside(path))?;
-        let written = file
-            .write_all(self.to_toml().as_bytes())
-            .and_then(|()| file.sync_all());
-        drop(file);
-        let moved = written.and_then(|()| std::fs::rename(&tmp, path));
-        if moved.is_err() {
-            // Only the temp file this call made, never the settings file
-            // or a temp file another run left.
-            let _ = std::fs::remove_file(&tmp);
-        }
-        moved
+        write_text(path, &self.to_toml())
     }
 
     /// The options a conversion from `from` to `to` runs with, at the
@@ -1357,6 +1342,25 @@ mod opt_path {
         let s = Option::<String>::deserialize(d)?;
         Ok(s.filter(|s| !s.trim().is_empty()).map(PathBuf::from))
     }
+}
+
+pub(crate) fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let (tmp, mut file) = new_temp(|| temp_beside(path))?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let moved = written.and_then(|()| std::fs::rename(&tmp, path));
+    if moved.is_err() {
+        // Only the temp file this call made, never the settings file
+        // or a temp file another run left.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    moved
 }
 
 /// A temp file beside `path` that no other save uses: named for this

@@ -15,7 +15,8 @@ use crate::job::{checked_input, ensure_written, out_dir_for, place, stem_of, Kil
 use crate::registry::{Format, Kind};
 use crate::{pdf, photo, process, raster, video};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Tool {
     /// Make a video, photo or PDF smaller, in the same format.
     Smaller,
@@ -38,7 +39,8 @@ pub enum Tool {
 
 /// What a tool needs to know beyond the files. Nothing is set by default;
 /// each tool says what it does with a value left unset.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ToolOptions {
     /// Make smaller: the largest the result may be, in bytes.
     pub max_bytes: Option<u64>,

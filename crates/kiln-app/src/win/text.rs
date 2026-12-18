@@ -276,6 +276,7 @@ pub struct Style {
     pub align: Align,
     pub wrap: bool,
     pub code: bool,
+    heading: bool,
 }
 
 impl Style {
@@ -285,6 +286,7 @@ impl Style {
             align: Align::Leading,
             wrap: false,
             code: false,
+            heading: false,
         }
     }
 
@@ -310,6 +312,13 @@ impl Style {
     }
 
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub const fn heading(self) -> Self {
+        Style {
+            heading: true,
+            ..self
+        }
+    }
+
     pub const fn code(self) -> Self {
         Style { code: true, ..self }
     }
@@ -340,7 +349,11 @@ pub fn metrics(style: Style, ui: UiFamily, zoom: f32) -> Metrics {
     Metrics {
         size,
         line: s.line * zoom,
-        family: ui.family(size),
+        family: if style.code || style.heading {
+            type_ramp::HEADING_FAMILY
+        } else {
+            ui.family(size)
+        },
         weight: if style.code {
             type_ramp::CODE_WEIGHT
         } else {
@@ -455,6 +468,7 @@ impl Fluent {
             type_ramp::TEXT_FAMILY,
             type_ramp::DISPLAY_FAMILY,
             type_ramp::UI_FALLBACK,
+            type_ramp::HEADING_FAMILY,
             icons.name(),
         ];
         if let Some(c) = &collection {
@@ -527,13 +541,24 @@ impl Text {
     /// The format `style` is set in at Text size zoom `zoom`: made once
     /// for each style and optical size.
     pub fn format(&self, style: Style, zoom: f32) -> Result<IDWriteTextFormat> {
-        let m = metrics(style, self.fluent.ui, zoom);
+        let mut m = metrics(style, self.fluent.ui, zoom);
+        if m.family == type_ramp::HEADING_FAMILY && !self.fluent.em.contains_key(m.family) {
+            m.family = self.fluent.ui.family(m.size);
+        }
         let key = (style, m.family);
         if let Some(f) = self.fluent.formats.borrow().get(&key) {
             return Ok(f.clone());
         }
         let s = style.ramp.style();
-        let em = self.fluent.em(m.family);
+        // A format code sits beside Segoe descriptions. Share the reading
+        // face's baseline on that row: Bahnschrift has a shorter ascent
+        // but nearly the same capital height. Standalone headings centre
+        // on their own face.
+        let em = self.fluent.em(if style.code {
+            self.fluent.ui.family(m.size)
+        } else {
+            m.family
+        });
         let f = ramp_format(&self.factory, m.family, m.weight, s.size, s.line, em)?;
         // SAFETY: plain setters on the format just made.
         unsafe {
@@ -991,6 +1016,7 @@ mod tests {
     fn a_code_is_semibold_uppercase_and_tracked_by_its_size() {
         for ramp in Ramp::ALL {
             let m = metrics(Style::new(ramp).code(), UiFamily::Variable, 1.5);
+            assert_eq!(m.family, type_ramp::HEADING_FAMILY);
             assert_eq!(m.weight, type_ramp::SEMIBOLD);
             assert!((m.tracking - 0.02 * ramp.style().size * 1.5).abs() < 1e-5);
             let plain = metrics(Style::new(ramp), UiFamily::Variable, 1.5);
@@ -998,12 +1024,18 @@ mod tests {
         }
         let text = Text::new().unwrap();
         let code = text
-            .styled("png", Style::new(Ramp::Caption).code(), 1.0, 200.0, 20.0)
+            .styled("png", Style::new(Ramp::BodyStrong).code(), 1.0, 200.0, 20.0)
             .unwrap();
         let plain = text
-            .styled("PNG", Style::new(Ramp::Caption), 1.0, 200.0, 20.0)
+            .styled(
+                "PNG",
+                Style::new(Ramp::BodyStrong).heading(),
+                1.0,
+                200.0,
+                20.0,
+            )
             .unwrap();
-        // Uppercase, semibold and tracked: wider than the plain capitals.
+        // Isolate tracking by comparing the same face, size and weight.
         assert!(
             code.width > plain.width,
             "{} vs {}",
@@ -1047,6 +1079,26 @@ mod tests {
         // Whatever this PC has, the formats are made with what was picked.
         let caption = text.format(Style::new(Ramp::Caption), 1.0).unwrap();
         assert_eq!(format_family(&caption), text.ui_family().family(12.0));
+        let has_heading = text.fluent.em.contains_key(type_ramp::HEADING_FAMILY);
+        for zoom in [1.0, 1.5, 2.0] {
+            for style in [
+                Style::new(Ramp::Body).code(),
+                Style::new(Ramp::Subtitle).heading(),
+            ] {
+                let actual = format_family(&text.format(style, zoom).unwrap());
+                let fallback = text.ui_family().family(style.ramp.style().size * zoom);
+                assert_eq!(
+                    actual,
+                    if has_heading {
+                        type_ramp::HEADING_FAMILY
+                    } else {
+                        fallback
+                    }
+                );
+            }
+            let plain = text.format(Style::new(Ramp::BodyStrong), zoom).unwrap();
+            assert_eq!(format_family(&plain), text.ui_family().family(14.0 * zoom));
+        }
         let glyph = text.glyph_format(16.0).unwrap();
         assert_eq!(format_family(&glyph), text.icon_family().name());
     }

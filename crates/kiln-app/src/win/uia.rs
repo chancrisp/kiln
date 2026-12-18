@@ -536,7 +536,7 @@ fn var_r8(v: f64) -> VARIANT {
     var
 }
 
-fn var_bool(v: bool) -> VARIANT {
+pub(super) fn var_bool(v: bool) -> VARIANT {
     let mut var = VARIANT::default();
     unsafe {
         (*var.Anonymous.Anonymous).vt = VT_BOOL;

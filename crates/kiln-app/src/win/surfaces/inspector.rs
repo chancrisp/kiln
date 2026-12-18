@@ -677,10 +677,10 @@ impl App {
         };
         let model = {
             let kiln = &self.kiln;
-            let sizes = &self.work.result_sizes;
+            let results = &self.work.results;
             let notes = &self.notes;
             let kind = |e: &model::Entry| kind_of(kiln, e);
-            let size = |p: &Path| sizes.get(p).copied();
+            let size = |p: &Path| results.get(p).map(|s| s.bytes);
             let note = |p: &Path| notes.get(p).cloned();
             let saving = self.saving_rows();
             let saving_of = |p: &Path| saving.contains(p);

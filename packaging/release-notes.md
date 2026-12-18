@@ -1,6 +1,23 @@
 Kiln is a file converter for Windows 10 and 11. Drop files on its window, pick
 a format in the side pane, and the new file is saved next to the original.
 
+## What's new
+
+In Kiln, right-click selected files and choose **Workflows…** to save steps,
+such as converting photos to JPG and resizing them. Preview the results,
+reorder the steps, or pin the workflow to the drag-wheel. Kiln asks before
+discarding unsaved changes. **Manage...** lets you restore an earlier version.
+
+- **Fit selection to size...** keeps a group of files under one total size.
+  If saving stops partway through, **Retry unfinished** uses the space left
+  after the files already saved.
+- **Watch folder** applies a workflow to new files. Folder rules you choose
+  to remember start paused when you reopen Kiln.
+- **History and results** shows what was saved. You can copy, drag or undo
+  unchanged results from this session. Saving history on this PC is optional.
+- The workflow dialogs and file pickers follow Kiln's theme and Windows
+  Text size. Choose **Browse in Windows** for other locations.
+
 ## Downloads
 
 - **Kiln-VERSION-x64.msi** installs Kiln for everyone on the PC. It adds a

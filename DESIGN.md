@@ -1,7 +1,7 @@
 # Designing for Kiln
 
 Kiln is a Windows 11 app. Its surfaces follow Fluent: Mica behind the window,
-Fluent's neutrals and elevation, Segoe UI Variable and Segoe Fluent Icons. The
+Fluent's neutrals and elevation, Bahnschrift, Segoe UI and Segoe Fluent Icons. The
 brand is the name, the K mark, the app icon and jade, the accent of Kiln's own
 Light and Dark themes. Read this before changing anything a person can see.
 
@@ -122,7 +122,8 @@ Nothing else casts a shadow.
 - **Backdrop.** Mica (`DWMSBT_MAINWINDOW`) on Windows 11 22H2 and later, where
   Kiln leaves its base clear. The solid `base` on older Windows, with
   Transparency effects off, under a contrast theme and in the six named themes.
-  Windows draws the frame and the tooltips light or dark as the theme's base is. The frame isn't
+  Tooltips use the active theme's `overlay` and `text` colours. Windows draws
+  the frame light or dark to match the theme's base. The frame isn't
   extended into the client area: Mica shows behind the swap chain without it,
   and an extended frame has Windows draw its own caption buttons under Kiln's.
 - **Title bar, 48 DIPs.** The K at x = 16 and "Kiln" in Caption (secondary
@@ -137,9 +138,11 @@ Nothing else casts a shadow.
 
 ## Type
 
-Segoe UI Variable only, its optical size by size (Small to 12, Text 13 to 19,
-Display from 20), and Segoe UI on Windows 10. Cascadia Mono, or Consolas, only
-in the Details log.
+Use Bahnschrift for headings and format codes. Select it by role so a file
+name in a heading-sized box stays in Segoe. DirectWrite uses Segoe UI
+Variable for reading and controls (Small to 12, Text 13 to 19, Display
+from 20), with Segoe UI as the fallback. Native dialogs use Segoe UI.
+Keep Cascadia Mono or Consolas for the Details log.
 
 | Style | Size / line | Weight | Use |
 |---|---|---|---|
@@ -352,6 +355,30 @@ In short:
    where to turn it on.
 5. **Settings.** One page of cards: Appearance, Saving, Quality, Drag-wheel,
    Helper apps and About.
+
+### Workflows
+
+The file menu keeps Convert and Make smaller first. Workflows opens an
+owned, keyboard-navigable Windows dialog through the effects runner.
+Ctrl+S in conversion options brings the current settings to a new workflow.
+The workflow name and ordered steps are editable before saving. The wheel
+uses at most two pinned slots and retains displaced formats under More.
+
+Manage and Folder rules open from the workflow editor as owned dialogs.
+Manage keeps the saved list above the previous versions. Folder rules
+keeps the selected rule’s input, output and steps directly below the list.
+Remembered rules open paused. Confirmation prompts default to Cancel.
+
+Workflows, its management dialogs, confirmations, Preview and History
+share the current Fluent palette. Use the overlay for content, the base for the footer and the theme
+accent for checkmarks, the preview divider, selected rows and the primary
+action. Menu items use the same selection pill as Settings. Windows supplies
+the tab order, focus, high-contrast colours and accessible control roles.
+Preview uses a horizontal
+slider with the original on the left and the result on the right. The
+size line identifies estimates. The results dialog offers Copy files as
+the keyboard alternative to dragging. Undo requires confirmation and
+only applies to unchanged results created in this session.
 
 ## Keyboard and assistive tools
 

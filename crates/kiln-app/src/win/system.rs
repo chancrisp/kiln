@@ -1,9 +1,10 @@
 //! Small pieces of Windows the app leans on: the clipboard, the app-mode
 //! setting, the display settings (contrast themes, Text size, Animation
-//! effects), the file, folder, program and save pickers, the leave prompt,
+//! effects), the file, folder and program pickers, the leave prompt,
 //! the right-click menu, Explorer, the shutdown block reason, and what the
 //! log and crash files need to know of Windows.
 
+use super::workflows::picker::{self, Mode};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
@@ -379,6 +380,16 @@ pub struct TextScale {
 }
 
 impl TextScale {
+    /// A newly opened dialog needs one reading, without another subscription.
+    pub(super) fn current() -> f32 {
+        keep_the_mta();
+        Self {
+            settings: windows::UI::ViewManagement::UISettings::new().ok(),
+            token: None,
+        }
+        .factor()
+    }
+
     /// Start listening. `changed` runs on a thread pool thread whenever
     /// the factor changes, so it should only post a message to the window.
     /// If WinRT isn't there, the factor stays 1.0.
@@ -426,80 +437,68 @@ impl Drop for TextScale {
     }
 }
 
-/// Ask for a folder. `None` if the person cancels.
+/// All entry points (including nested workflow dialogs) use the same picker.
 pub fn pick_folder(hwnd: HWND, title: &str) -> Option<PathBuf> {
-    pick(hwnd, title, true, None)
+    picker::open(hwnd, title, Mode::Folder, None, None).pop()
 }
 
-/// Ask for a folder, starting in `start`. `None` if the person cancels.
 pub fn pick_folder_in(hwnd: HWND, title: &str, start: &Path) -> Option<PathBuf> {
-    pick(hwnd, title, true, Some(start))
+    picker::open(hwnd, title, Mode::Folder, Some(start), None).pop()
 }
 
-/// Ask for a program (.exe). `None` if the person cancels.
 pub fn pick_program(hwnd: HWND, title: &str) -> Option<PathBuf> {
-    pick(hwnd, title, false, None)
+    picker::open(hwnd, title, Mode::Program, None, None).pop()
 }
 
-fn pick(hwnd: HWND, title: &str, folder: bool, start: Option<&Path>) -> Option<PathBuf> {
+pub fn pick_files(
+    hwnd: HWND,
+    title: &str,
+    start: Option<&Path>,
+    catalog: Option<std::sync::Arc<kiln_core::Kiln>>,
+) -> Vec<PathBuf> {
+    picker::open(hwnd, title, Mode::Files, start, catalog)
+}
+
+/// Explicit shell escape hatch for locations exposed through Explorer.
+/// Cancellation returns to the Kiln picker with its selection intact.
+pub(super) fn browse_windows(
+    hwnd: HWND,
+    title: &str,
+    mode: Mode,
+    start: Option<&Path>,
+) -> Option<Vec<PathBuf>> {
     let _modal = Modal::open();
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let mut opts = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
-        if folder {
-            opts |= FOS_PICKFOLDERS;
-        } else {
-            opts |= FOS_FILEMUSTEXIST;
-            let filters = [COMDLG_FILTERSPEC {
-                pszName: w!("Programs"),
-                pszSpec: w!("*.exe"),
-            }];
-            dialog.SetFileTypes(&filters).ok()?;
+        match mode {
+            Mode::Folder => opts |= FOS_PICKFOLDERS,
+            Mode::Files => opts |= FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT,
+            Mode::Program => {
+                opts |= FOS_FILEMUSTEXIST;
+                dialog
+                    .SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("Programs"),
+                        pszSpec: w!("*.exe"),
+                    }])
+                    .ok()?;
+            }
         }
         dialog.SetOptions(opts).ok()?;
-        let title = HSTRING::from(title);
-        dialog.SetTitle(PCWSTR(title.as_ptr())).ok()?;
+        dialog.SetTitle(&HSTRING::from(title)).ok()?;
         if let Some(start) = start {
             start_in(&dialog, start);
         }
-        // Cancelling comes back as an error; either way there's no path.
         dialog.Show(Some(hwnd)).ok()?;
-        let item = dialog.GetResult().ok()?;
-        item_path(&item)
-    }
-}
-
-/// Ask for files to add, any number at once, starting in `start` when
-/// given; otherwise Windows picks the folder. Empty if the person cancels.
-pub fn pick_files(hwnd: HWND, title: &str, start: Option<&Path>) -> Vec<PathBuf> {
-    let _modal = Modal::open();
-    let picked = || -> Option<Vec<PathBuf>> {
-        unsafe {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-            let opts = dialog.GetOptions().ok()?
-                | FOS_ALLOWMULTISELECT
-                | FOS_FILEMUSTEXIST
-                | FOS_FORCEFILESYSTEM;
-            dialog.SetOptions(opts).ok()?;
-            let title = HSTRING::from(title);
-            dialog.SetTitle(PCWSTR(title.as_ptr())).ok()?;
-            if let Some(start) = start {
-                start_in(&dialog, start);
-            }
-            // Cancelling comes back as an error; either way there's nothing.
-            dialog.Show(Some(hwnd)).ok()?;
-            let items = dialog.GetResults().ok()?;
-            let count = items.GetCount().ok()?;
-            Some(
-                (0..count)
-                    .filter_map(|i| item_path(&items.GetItemAt(i).ok()?))
-                    .collect(),
-            )
+        if mode != Mode::Files {
+            return Some(vec![item_path(&dialog.GetResult().ok()?)?]);
         }
-    };
-    picked().unwrap_or_default()
+        let items = dialog.GetResults().ok()?;
+        (0..items.GetCount().ok()?)
+            .map(|i| item_path(&items.GetItemAt(i).ok()?))
+            .collect()
+    }
 }
 
 /// Open the dialog in `folder`, if it's there.
@@ -528,10 +527,8 @@ fn item_path(item: &IShellItem) -> Option<PathBuf> {
 /// Escape and the dialog's close button mean Cancel too.
 const PROMPT_FIRST_ID: i32 = 100;
 
-/// Ask a prompt in a Windows task dialog, which screen readers read: only
-/// for a window that can no longer draw, as prompts open inside the
-/// window (`surfaces::Ask`). Returns the button chosen; closing the
-/// dialog is Cancel.
+/// Windows fallback when neither the renderer nor the themed resource
+/// can present a prompt. Closing the dialog means Cancel.
 pub fn ask(hwnd: HWND, prompt: &Prompt) -> PromptButton {
     let _modal = Modal::open();
     let id = |k: usize, b: PromptButton| match b {
