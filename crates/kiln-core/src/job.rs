@@ -1076,7 +1076,57 @@ impl WorkDir {
 impl Drop for WorkDir {
     fn drop(&mut self) {
         drop(self.lock.take());
+        #[cfg(windows)]
+        remove_work_dir(&self.dir, std::thread::sleep);
+        #[cfg(not(windows))]
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(windows)]
+fn remove_work_dir(dir: &Path, mut wait: impl FnMut(std::time::Duration)) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    // A handle on a partial output can briefly outlive the cancelled
+    // process. Only retry those failures, for at most 310 ms of waiting.
+    // Never retry on a different directory that took the original's name.
+    let identity = || {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)
+            .ok()?;
+        let (volume, index, _) = crate::held::file_revision(&file).ok()?;
+        Some((volume, index))
+    };
+    let original = identity();
+    let mut result = fs::remove_dir_all(dir);
+    for delay in [10, 20, 40, 80, 160] {
+        let Err(err) = result else { break };
+        if original.is_none()
+            || !matches!(
+                err.raw_os_error().map(|code| code as u32),
+                Some(
+                    ERROR_ACCESS_DENIED
+                        | ERROR_DIR_NOT_EMPTY
+                        | ERROR_LOCK_VIOLATION
+                        | ERROR_SHARING_VIOLATION
+                )
+            )
+        {
+            break;
+        }
+        wait(std::time::Duration::from_millis(delay));
+        if identity() != original {
+            break;
+        }
+        result = fs::remove_dir_all(dir);
     }
 }
 
@@ -1767,6 +1817,58 @@ mod tests {
         drop(work);
         assert!(!dir.exists(), "the folder outlived its job");
         assert!(root.path().read_dir().unwrap().next().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_briefly_locked_partial_output_does_not_leave_the_job_folder_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("job");
+        fs::create_dir(&dir).unwrap();
+        let output = dir.join("output.mp3");
+        fs::write(&output, b"partial").unwrap();
+        let mut held = Some(probe_lock(&output).unwrap());
+
+        // Release a real Windows handle during backoff, without relying
+        // on the runner scheduling a second thread within a time limit.
+        remove_work_dir(&dir, |_| drop(held.take()));
+        assert!(held.is_none());
+        assert!(!dir.try_exists().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_stops_waiting_for_a_persistent_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("job");
+        fs::create_dir(&dir).unwrap();
+        let output = dir.join("output.mp3");
+        let held = lock_file(&output).unwrap();
+        let mut waited = std::time::Duration::ZERO;
+        remove_work_dir(&dir, |delay| {
+            waited += delay;
+            assert!(waited <= std::time::Duration::from_millis(310));
+        });
+        assert!(!waited.is_zero());
+        drop(held);
+        assert!(output.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cleanup_retry_leaves_a_replacement_folder_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("job");
+        fs::create_dir(&dir).unwrap();
+        let output = dir.join("output.mp3");
+        let mut held = Some(lock_file(&output).unwrap());
+        remove_work_dir(&dir, |_| {
+            drop(held.take().unwrap());
+            fs::rename(&dir, root.path().join("old")).unwrap();
+            fs::create_dir(&dir).unwrap();
+            fs::write(&output, b"replacement").unwrap();
+        });
+        assert_eq!(fs::read(output).unwrap(), b"replacement");
     }
 
     #[cfg(windows)]

@@ -145,12 +145,16 @@ fn a_workflow_offers_only_the_result_as_a_copy() {
         let mut drop = get(CF_HDROP.0);
         let handle = HDROP(drop.u.hGlobal.0);
         assert_eq!(DragQueryFileW(handle, u32::MAX, None), results.len() as u32);
+        // The shell expands short (8.3) names in the temporary path.
+        // Resolve both sides, including the original we must never offer.
+        let original = input.canonicalize().unwrap();
         for (index, expected) in results.iter().enumerate() {
             let mut name = vec![0; 32768];
             let count = DragQueryFileW(handle, index as u32, Some(&mut name));
             let received = PathBuf::from(String::from_utf16_lossy(&name[..count as usize]));
-            assert_eq!(&received, expected);
-            assert_ne!(received, input);
+            let received = received.canonicalize().unwrap();
+            assert_eq!(received, expected.canonicalize().unwrap());
+            assert_ne!(received, original);
         }
         ReleaseStgMedium(&mut drop);
         let mut pref = get(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) as u16);
