@@ -1,12 +1,8 @@
 <div align="center">
 
-<img src="docs/readme/main-window-monokai.png" alt="Kiln's window in the Monokai theme: five files in the list, and the selected photo in the side pane with the formats it can become" width="820">
+<a href="https://github.com/chancrisp/kiln/releases/latest"><img src="docs/readme/kiln.png" alt="Kiln — file converter for Windows" width="900"></a>
 
-A file converter for Windows 10 and 11.
-
-<a href="https://github.com/chancrisp/kiln/releases"><img src="https://img.shields.io/badge/DOWNLOAD-Windows_10_%26_11-1F7A5C?style=for-the-badge&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgMWgxMC41djEwLjVIMXpNMTIuNSAxSDIzdjEwLjVIMTIuNXpNMSAxMi41aDEwLjVWMjNIMXpNMTIuNSAxMi41SDIzVjIzSDEyLjV6Ii8%2BPC9zdmc%2B&labelColor=202020" alt="Download for Windows 10 and 11"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-GPL--3.0-6FCBA8?style=for-the-badge&labelColor=202020" alt="GPL-3.0 license"></a>
-<a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/BUILT_WITH-Rust-6FCBA8?style=for-the-badge&logo=rust&logoColor=white&labelColor=202020" alt="Built with Rust"></a>
+**[Download for Windows 10 and 11](https://github.com/chancrisp/kiln/releases/latest)** · [All releases](https://github.com/chancrisp/kiln/releases) · [GPL-3.0](LICENSE)
 
 [Features](#features) · [Install](#install) · [Formats](#formats) · [Settings](#settings) · [Command line](#command-line) · [Build from source](CONTRIBUTING.md)
 
@@ -18,6 +14,13 @@ Kiln turns one kind of file into another, and makes files smaller. Drop files
 on its window and they are listed and selected, with the formats they can
 become in the side pane. Pick one, and the new file is saved next to the
 original, with **Show in folder** on its row.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/make-smaller-monokai.png">
+    <img src="docs/readme/make-smaller.gif" alt="Choose Make smaller for a 2.1 MB JPG, set a 1 MB limit and preview the estimated 990 KB copy at the original dimensions." width="800">
+  </picture>
+</p>
 
 ## Features
 
