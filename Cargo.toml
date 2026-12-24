@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kiln-core", "crates/kiln-cli", "crates/kiln-app", "crates/kiln-media", "crates/kiln-lame", "crates/kiln-doc", "crates/kiln-shell"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 # Kiln's crates are built only into Kiln, never published to crates.io.

@@ -1997,7 +1997,7 @@ fn every_readme_picture_is_in_docs_readme() {
         let Some(path) = part.strip_prefix("docs/") else {
             continue;
         };
-        if !path.ends_with(".png") {
+        if !path.ends_with(".png") && !path.ends_with(".gif") {
             continue;
         }
         assert!(

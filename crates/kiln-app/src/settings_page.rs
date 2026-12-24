@@ -1619,7 +1619,7 @@ mod tests {
         assert!(!c.alert);
         assert_eq!(
             c.body,
-            Body::Buttons(vec![(Control::CheckUpdates, "Get the update".into())])
+            Body::Buttons(vec![(Control::CheckUpdates, "Open release page".into())])
         );
     }
 

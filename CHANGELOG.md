@@ -6,6 +6,17 @@ All notable changes to Kiln are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-24
+
+### Fixed
+
+- Setup shows the most recent installed version when Windows reports
+  multiple older versions. It distinguishes files in use from another
+  installation in progress.
+- Update cleanup leaves files with unrelated names in place.
+- **Open release page** now identifies when an update will open GitHub
+  in your browser.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added
@@ -108,6 +119,7 @@ The first version.
 The detailed log of how 0.1.0 was built is in
 [docs/development-log-0.1.0.md](docs/development-log-0.1.0.md).
 
+[0.2.2]: https://github.com/chancrisp/kiln/releases/tag/v0.2.2
 [0.2.1]: https://github.com/chancrisp/kiln/releases/tag/v0.2.1
 [0.2.0]: https://github.com/chancrisp/kiln/releases/tag/v0.2.0
 [0.1.0]: https://github.com/chancrisp/kiln/releases/tag/v0.1.0

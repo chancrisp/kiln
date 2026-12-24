@@ -725,7 +725,7 @@ fn tidy(root: &Path) {
         for file in std::fs::read_dir(&dir_path).into_iter().flatten().flatten() {
             let name = file.file_name();
             let Some(name) = name.to_str() else { continue };
-            if name.starts_with("Kiln-") && name.ends_with("-x64-Setup.exe") {
+            if crate::update::is_installer_name(name) && !linked(&file.path()) {
                 let _ = std::fs::remove_file(file.path());
             }
         }
@@ -955,6 +955,15 @@ mod tests {
         let mixed = root.path().join("0".repeat(32));
         std::fs::create_dir(&mixed).unwrap();
         std::fs::write(mixed.join("notes.txt"), "x").unwrap();
+        let unrelated = [
+            "Kiln-backup-x64-Setup.exe",
+            "Kiln-1.2-x64-Setup.exe",
+            "Kiln-01.2.3-x64-Setup.exe",
+            "Kiln-1.2.3-rc.1-x64-Setup.exe",
+        ];
+        for name in unrelated {
+            std::fs::write(mixed.join(name), "keep").unwrap();
+        }
         // One in use stays.
         let held = locked(&path, &installer()).unwrap();
         tidy(root.path());
@@ -964,6 +973,9 @@ mod tests {
         assert!(!path.parent().unwrap().exists());
         assert!(theirs.join("Kiln-1.0.0-x64-Setup.exe").is_file());
         assert!(mixed.join("notes.txt").is_file());
+        for name in unrelated {
+            assert!(mixed.join(name).is_file(), "{name}");
+        }
     }
 
     #[test]

@@ -48,6 +48,9 @@ namespace Kiln.Setup
             Require(state.Check(LaunchAction.Uninstall) == 1605, "absent uninstall");
             state.Related("0.1.0");
             Require(state.Previous == "0.1.0" && state.Check(LaunchAction.Install) == 0, "old MSI");
+            state.Related("0.2.1.0");
+            state.Related("0.2.0");
+            Require(state.Previous == "0.2.1", "most recent previous version regardless of detection order");
             state.Related(SetupWindow.Version + ".0");
             Require(state.Check(LaunchAction.Install) == 1638, "same MSI");
             Require(state.Check(LaunchAction.Repair) == 1638, "unowned repair");
@@ -62,7 +65,9 @@ namespace Kiln.Setup
             var page = new SetupWindow("dark");
             var chosen = LaunchAction.Unknown;
             page.Start = a => chosen = a;
-            page.Ready("0.2.0", false);
+            page.Ready(state.Previous, false);
+            Require(page.Get<TextBlock>("Heading").Text == "Update Kiln 0.2.1 to " + SetupWindow.Version,
+                    "upgrade heading");
             Capture(page, directory, "update");
             page.Get<Button>("Primary").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(chosen == LaunchAction.Install, "update button");

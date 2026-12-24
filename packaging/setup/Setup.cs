@@ -13,7 +13,8 @@ namespace Kiln.Setup
     internal sealed class Installation
     {
         internal bool Registered, Newer, Same;
-        internal string Previous;
+        private Version previous;
+        internal string Previous { get { return previous == null ? null : previous.ToString(); } }
 
         internal void Related(string version)
         {
@@ -24,13 +25,16 @@ namespace Kiln.Setup
                 Newer = true; // Unknown version: fail closed.
                 return;
             }
-            int order = new Version(found.Major, found.Minor, found.Build).CompareTo(incoming);
+            var release = new Version(found.Major, found.Minor, found.Build);
+            int order = release.CompareTo(incoming);
             if (order > 0 || (order == 0 && found.Revision > 0)) Newer = true;
             else if (order == 0)
             {
                 Same = true;
             }
-            else Previous = found.ToString(3);
+            // Burn can report both older bundles and MSIs, in either order.
+            else if (previous == null || release > previous)
+                previous = release;
         }
 
         internal int Check(LaunchAction action)
@@ -91,7 +95,7 @@ namespace Kiln.Setup
             PlanComplete += (s, e) => Post(() => {
                 if (e.Status < 0) { Failure(e.Status); return; }
                 if (installed.Newer && removingPackage) { Failure(1638); return; }
-                if (Running()) { Failure(1618); return; }
+                if (Running()) { locked = true; Failure(1618); return; }
                 engine.Apply(handle);
             });
             // Burn's overall ticks count caching the MSI as half the job.
@@ -199,7 +203,7 @@ namespace Kiln.Setup
             if (Running())
             {
                 if (window != null) window.InUse(requested);
-                else Failure(1618);
+                else { locked = true; Failure(1618); }
                 return;
             }
             action = requested;
@@ -244,9 +248,10 @@ namespace Kiln.Setup
             int code = (status & 0xffff0000) == 0x80070000 ? status & 0xffff : status;
             if (code == 1638) End(code, "A newer Kiln is installed", "Keep the installed version or get a newer installer.");
             else if (code == 1605) End(code, "Kiln isn’t installed", "Run Setup without maintenance options to install Kiln.");
-            else if (locked || code == 1618) End(code, "Setup couldn’t finish", "Quit Kiln, wait for other installations to finish and run Setup again.");
+            else if (locked) End(code, "Kiln files are in use", "Finish any conversions, quit Kiln and run Setup again.");
+            else if (code == 1618) End(code, "Another installation is running", "Wait for it to finish, then run Setup again.");
             else if (code == 1602 || code == 1223) End(code, "Setup canceled", "Run Setup again when you’re ready.");
-            else End(code, "Setup couldn’t finish", "Run Setup again or try the MSI. Error 0x" + status.ToString("X8") + ".");
+            else End(code, "Setup couldn’t finish", "Run Setup again. Error 0x" + status.ToString("X8") + ".");
         }
 
         private void End(int status, string heading, string detail)

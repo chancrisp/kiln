@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "embed-resource",
  "ico",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "flate2",
  "gif 0.14.2",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-doc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "calamine",
  "csv",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-lame"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "embed-resource",
  "mp3lame-sys",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-media"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aotuv_lancer_vorbis_sys",
  "cc",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-shell"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "tempfile",
  "windows",

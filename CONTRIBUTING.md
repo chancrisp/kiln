@@ -158,7 +158,7 @@ Unsigned stable builds also wrap the MSI in `Kiln-<version>-x64-Setup.exe`.
 The updater requires that exact asset name and GitHub's SHA-256 digest.
 The read-only build job compiles the WPF interface with the Windows .NET
 Framework compiler and the pinned WiX 5.0.2 API. To check the UI without
-installing anything, run `./packaging/setup/build.ps1 -Version 0.2.1 -TestUI -Destination dist/screens`.
+installing anything, run `./packaging/setup/build.ps1 -Version 0.2.2 -TestUI -Destination dist/screens`.
 For local uncommitted packages, run `./packaging/package.ps1 -LocalSnapshot -OutputDirectory dist/test1`
 with a fresh directory. CI always packages the committed sources.
 

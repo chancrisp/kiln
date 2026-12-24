@@ -1,6 +1,6 @@
 # Code signing policy
 
-**Kiln 0.2.1, 0.2.0 and 0.1.0 are unsigned.** Windows SmartScreen may warn when you run the installer or the portable app. Download Kiln from [GitHub Releases](https://github.com/chancrisp/kiln/releases) and compare the file's SHA-256 hash with `SHA256SUMS.txt` from the same release. A matching hash checks file integrity. It does not verify the publisher's identity.
+**Kiln releases through 0.2.2 are unsigned.** Windows SmartScreen may warn when you run the installer or the portable app. Download Kiln from [GitHub Releases](https://github.com/chancrisp/kiln/releases) and compare the file's SHA-256 hash with `SHA256SUMS.txt` from the same release. A matching hash checks file integrity. It does not verify the publisher's identity.
 
 The [release workflow](../.github/workflows/release.yml) builds the packages from this repository on GitHub's runners. Future signed releases will identify the signing provider in their release notes. See [Signing Kiln's releases](../packaging/SIGNING.md) for details.
 

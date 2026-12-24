@@ -7,10 +7,10 @@ Kiln converts files on your PC. It has no account, no analytics and no ads.
 Kiln is offline unless you ask it to update. It never checks, downloads or installs an update by itself. In Settings > About:
 
 1. **Check for updates** asks GitHub (`api.github.com`) for the latest release of `chancrisp/kiln`: its version, and its installer's name, size and SHA-256.
-2. **Get the update**, in a Kiln installed by its installer or MSI, asks you first, then downloads the installer from GitHub (`github.com`, which passes the download to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`). Kiln follows no other address. In a portable Kiln, or when the installer isn't available, it opens the release's page in your browser instead.
+2. **Get the update**, in a Kiln installed by its installer or MSI, asks you first, then downloads the installer from GitHub (`github.com`, which passes the download to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`). Kiln follows no other address. In a portable copy, or when Kiln can't get a verified installer, **Open release page** opens GitHub in your browser.
 3. **Install update** asks you again, then opens the downloaded installer. Kiln sends nothing. Windows may check the file with Microsoft Defender and SmartScreen, as it does for any download, under Microsoft's own terms.
 
-Each request carries what any HTTPS request does, such as your IP address, and the program name and version (`Kiln/0.2.1`). It carries nothing about your files or your PC. GitHub's privacy statement covers these requests: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+Each request carries what any HTTPS request does, such as your IP address, and the program name and version (`Kiln/0.2.2`). It carries nothing about your files or your PC. GitHub's privacy statement covers these requests: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
 The Microsoft Store version has no update button; the Store updates it.
 

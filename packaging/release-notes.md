@@ -3,16 +3,22 @@ a format in the side pane, and the new file is saved next to the original.
 
 ## What's new
 
+- Setup shows the most recent installed version when Windows reports more
+  than one. It tells you whether to quit Kiln or wait for another installer.
+- **Open release page** makes it clear when Kiln will open GitHub in your
+  browser. Cleanup only considers installers with Kiln's release filenames.
+
+## Updating Kiln
+
+From 0.2.1, choose **Settings > About > Check for updates**. If Setup is
+available, choose **Get the update**, then **Install update**. Quit Kiln
+before continuing in Setup. Portable users can download the new ZIP below.
+
 Moving from 0.1.0 or 0.2.0? Download the installer below, finish your
 conversions and quit Kiln. If Kiln is in the system tray, right-click
 its icon and choose **Quit Kiln**. Run the installer over your existing
 copy. Your settings and workflows stay in place. Setup shows elapsed time
 while Windows checks the installer. This can take a few minutes.
-
-For future updates, go to **Settings > About > Check for updates**.
-When a verified Setup download is available, Kiln asks before downloading
-it and again before opening it. Kiln checks the size and SHA-256 against
-GitHub's release information. Portable copies use the release page.
 
 ## Downloads
 

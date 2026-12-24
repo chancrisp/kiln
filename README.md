@@ -48,11 +48,11 @@ original, with **Show in folder** on its row.
 - **Standalone MSI.** Use `Kiln-<version>-x64.msi` for managed installations. Both installers add Kiln to Program Files, Start, PATH and Open with, plus Send to for the installing account.
 - **Portable.** Unzip `Kiln-<version>-x64-portable.zip` anywhere and run `kiln-app.exe`.
 
-**Kiln 0.2.1 is unsigned.** Windows SmartScreen may show a warning. Download
+**Kiln 0.2.2 is unsigned.** Windows SmartScreen may show a warning. Download
 Setup, the MSI or the portable ZIP from [Kiln releases](https://github.com/chancrisp/kiln/releases).
 In PowerShell, open the download folder and run
-`Get-FileHash .\Kiln-0.2.1-x64-Setup.exe -Algorithm SHA256`. For other
-downloads, substitute the filename. Compare the hash with the matching
+`Get-FileHash .\Kiln-0.2.2-x64-Setup.exe -Algorithm SHA256`, substituting
+the exact filename you downloaded. Compare the hash with the matching
 line in `SHA256SUMS.txt` on that release. If it differs, do not run the file.
 See the [code signing policy](docs/code-signing-policy.md).
 
@@ -116,8 +116,8 @@ and VP9 through Microsoft's extensions:
 
 **Moving from 0.1.0 or 0.2.0** requires a manual download. Finish your
 conversions, quit Kiln from the tray if it's running there and run
-`Kiln-0.2.1-x64-Setup.exe`. Choose **Update Kiln**. You can keep the
-existing installation in place. Setup uses the same MSI and keeps your
+`Kiln-<version>-x64-Setup.exe` from the latest release. Choose **Update Kiln**.
+Leave the existing installation in place. Setup uses the same MSI and keeps your
 settings and saved workflows. For later upgrades, stick with Setup if
 you used it before. Managed installations can keep using the MSI.
 
@@ -125,8 +125,9 @@ you used it before. Managed installations can keep using the MSI.
 If a newer release offers Setup, **Get the update** asks before downloading.
 Kiln checks the size and SHA-256 against GitHub's release information.
 **Install update** asks again before opening Setup. Finish any conversions
-and quit Kiln before continuing. Portable copies and releases without a
-verifiable installer use the release page. Microsoft Store copies update
+and quit Kiln before continuing. For portable copies or when Kiln can't
+verify the installer, use the GitHub release page. In 0.2.2 this button
+is labeled **Open release page**. Microsoft Store copies update
 through the Store. See [PRIVACY.md](PRIVACY.md) for network and storage details.
 
 **Uninstalling** removes Kiln's programs, its Start menu entry, its start-up
@@ -155,7 +156,7 @@ The empty window has **Add files** and, until you dismiss it, a short
 
 Help (<kbd>F1</kbd>) has **Show first-run help** to bring the card back.
 
-### Choosing files and folders (development build)
+### Choosing files and folders
 
 **Add files** (Ctrl+O), folder selection and helper app selection use Kiln’s
 theme. Use Ctrl+L to enter a path, Ctrl+F to filter the current folder and
@@ -226,7 +227,7 @@ The drag-wheel is off until you turn it on in **Settings > Drag-wheel**
 A `settings.toml` from an earlier Kiln that had the drag-wheel on turns it off
 once, and Kiln says so at the top of its window.
 
-### Saved workflows (development build)
+### Saved workflows
 
 Right-click selected files and choose **Workflows**. Give the workflow a name,
 choose a **Next step** and press **Add** for each conversion or tool. **Save
@@ -540,7 +541,7 @@ sample.mov   MP4  Plays on any phone, PC or browser.
 
 </details>
 
-### Workflow commands (development build)
+### Workflow commands
 
 ```powershell
 kiln workflow save "For email" jpg resize=1600 remove-location --pin
@@ -590,7 +591,6 @@ for a pixel limit and `smaller=10MB` for a per-file size limit.
 - Remove black at the ends cuts only stretches that are both black and silent, and the kept part is re-encoded.
 - Office files and documents other than PDF have no tools other than Merge for documents.
 - Previews come from Windows' own thumbnails, so a PDF or Office file shows a picture only where a thumbnail handler is installed. Without one, it shows the shell's icon for its type.
-- The update check returns "No releases are published yet" until a release is published on [the releases page](https://github.com/chancrisp/kiln/releases).
 - The drag-wheel doesn't open for a drag that starts in an app running as administrator, because Windows doesn't pass a normal app that app's input. Drags from File Explorer, the desktop and ordinary apps work.
 - The drag-wheel opens for mouse drags only, not for pen or touch.
 

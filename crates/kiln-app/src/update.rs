@@ -110,6 +110,18 @@ struct Asset {
     browser_download_url: String,
 }
 
+fn installer_name(version: &str) -> String {
+    format!("Kiln-{version}-x64-Setup.exe")
+}
+
+/// Cleanup must recognize only the exact stable names accepted for download.
+pub(crate) fn is_installer_name(name: &str) -> bool {
+    name.strip_prefix("Kiln-")
+        .and_then(|s| s.strip_suffix("-x64-Setup.exe"))
+        .and_then(version)
+        .is_some_and(|v| v.is_release() && name == installer_name(&v.to_string()))
+}
+
 impl Release {
     /// The installer of `latest`, this release's version. `None` unless it
     /// is a stable release with exactly one file of the exact name, at the
@@ -120,7 +132,7 @@ impl Release {
         if self.draft || self.prerelease || !latest.is_release() || self.tag_name != tag {
             return None;
         }
-        let name = format!("Kiln-{version}-x64-Setup.exe");
+        let name = installer_name(&version);
         let mut named = self.assets.iter().filter(|a| a.name == name);
         let (asset, None) = (named.next()?, named.next()) else {
             return None;
@@ -232,7 +244,7 @@ impl UpdateState {
         match self {
             UpdateState::Idle => (format!("Kiln {CURRENT}"), true),
             UpdateState::Checking => ("Checking for updates…".into(), true),
-            UpdateState::UpToDate => (format!("Kiln {CURRENT} is the latest version."), true),
+            UpdateState::UpToDate => (format!("Kiln {CURRENT} is up to date."), true),
             UpdateState::Available(v) => (format!("Kiln {v} is available."), false),
             UpdateState::Offered(i) => (format!("Kiln {} is available.", i.version), false),
             UpdateState::Downloading(_, 100) => ("Checking the download…".into(), true),
@@ -263,9 +275,8 @@ impl UpdateState {
     /// The button's label.
     pub fn button(&self) -> &'static str {
         match self {
-            UpdateState::Available(_) | UpdateState::Offered(_) | UpdateState::Manual(_) => {
-                "Get the update"
-            }
+            UpdateState::Available(_) | UpdateState::Manual(_) => "Open release page",
+            UpdateState::Offered(_) => "Get the update",
             UpdateState::Downloading(..) => "Cancel download",
             UpdateState::Ready(..) | UpdateState::Opening(_) => "Install update",
             _ => "Check for updates",
@@ -442,7 +453,11 @@ mod tests {
     fn newer_releases_are_offered() {
         let s = UpdateState::from_reply_for(&body("v0.10.0"), "0.9.1", false);
         assert_eq!(s, UpdateState::Available("0.10.0".into()));
-        assert_eq!(s.button(), "Get the update");
+        assert_eq!(s.button(), "Open release page");
+        assert_eq!(
+            UpdateState::Manual("Download failed".into()).button(),
+            "Open release page"
+        );
         assert_eq!(s.note(), ("Kiln 0.10.0 is available.".into(), false));
     }
 
@@ -529,6 +544,7 @@ mod tests {
 
     #[test]
     fn an_installed_kiln_is_offered_the_installer() {
+        assert_eq!(offered(&release()).button(), "Get the update");
         let UpdateState::Offered(i) = offered(&release()) else {
             panic!("an installer is offered");
         };
@@ -537,6 +553,7 @@ mod tests {
             ("0.2.1", SETUP, 52_000_000, [0xab; 32])
         );
         assert!(trusted(&i.url, Purpose::Download).is_some());
+        assert!(is_installer_name(&i.name));
         let body = Reply::Body(release().to_string());
         assert_eq!(
             UpdateState::from_reply_for(&body, "0.2.0", false),
