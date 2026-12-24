@@ -136,6 +136,18 @@ const ALLOWED_IN: &[(&str, &str, &str, &str)] = &[
         "a test's private hidden resource windows, which have no App",
     ),
     (
+        "controls.rs",
+        "built_workflow_dialog",
+        "SetFocus(Some(undo))",
+        "the Undo button in the test's private history dialog, with no App borrowed",
+    ),
+    (
+        "workflows.rs",
+        "long_progress_text_reads_back_whole",
+        "DestroyWindow(parent)",
+        "the test's hidden STATIC parent and child, neither of which has an App",
+    ),
+    (
         "tips.rs",
         "existing_tooltip_follows_every_palette_and_scale",
         "DestroyWindow(tips.hwnd)",
@@ -315,6 +327,8 @@ fn an_allowed_call_is_allowed_only_in_its_own_function() {
     assert_eq!(offending("system.rs", elsewhere).len(), 1);
     for (file, call) in [
         ("workflows.rs", "system::pick_folder(h, title);"),
+        ("workflows.rs", "DestroyWindow(parent);"),
+        ("controls.rs", "SetFocus(Some(undo));"),
         ("edit_menu.rs", "SetFocus(Some(h));"),
         ("tips.rs", "DestroyWindow(tips.hwnd);"),
         (
