@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Principal;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using WixToolset.BootstrapperApplicationApi;
 
@@ -15,8 +16,10 @@ namespace Kiln.Setup
         internal bool Registered, Newer, Same;
         private Version previous;
         internal string Previous { get { return previous == null ? null : previous.ToString(); } }
+        private Version legacyBundle;
+        internal string LegacyBundle { get { return legacyBundle == null ? null : legacyBundle.ToString(); } }
 
-        internal void Related(string version)
+        internal void Related(string version, bool bundle = false)
         {
             Version incoming, found;
             if (!Version.TryParse(SetupWindow.Version, out incoming) ||
@@ -32,9 +35,17 @@ namespace Kiln.Setup
             {
                 Same = true;
             }
-            // Burn can report both older bundles and MSIs, in either order.
-            else if (previous == null || release > previous)
-                previous = release;
+            else
+            {
+                // Burn reports bundles and MSIs independently, in either order.
+                if (previous == null || release > previous) previous = release;
+                // Only these cached bootstrapper versions fail during embedded
+                // removal. The standalone MSIs have no such limitation.
+                if (bundle && release.Major == 0 && release.Minor == 2 &&
+                    (release.Build == 1 || release.Build == 2) &&
+                    (legacyBundle == null || release < legacyBundle))
+                    legacyBundle = release;
+            }
         }
 
         internal int Check(LaunchAction action)
@@ -43,7 +54,10 @@ namespace Kiln.Setup
             if (Newer) return 1638;
             // Don't register a second Installed Apps entry for the same MSI.
             if (!Registered && Same) return 1638;
-            if (action == LaunchAction.Install) return 0;
+            // Never let Burn silently chain a known-broken uninstaller. Burn
+            // considers that package non-vital and would report success.
+            if (action == LaunchAction.Install)
+                return !Registered && LegacyBundle != null ? 1638 : 0;
             if (action == LaunchAction.Repair || action == LaunchAction.Modify ||
                 action == LaunchAction.Uninstall) return Registered ? 0 : 1605;
             return 87;
@@ -53,9 +67,12 @@ namespace Kiln.Setup
     internal sealed class Setup : BootstrapperApplication
     {
         private IBootstrapperCommand command;
-        private readonly Installation installed = new Installation();
+        private Installation installed;
+        private bool rechecking;
         private Dispatcher ui;
         private SetupWindow window;
+        // Burn requires a valid parent HWND even for embedded and quiet maintenance.
+        private HwndSource silentOwner;
         private IntPtr handle;
         private LaunchAction action;
         private int result = 1602;
@@ -74,14 +91,17 @@ namespace Kiln.Setup
         protected override void Run()
         {
             ui = Dispatcher.CurrentDispatcher;
-            DetectBegin += (s, e) => installed.Registered = e.RegistrationType != RegistrationType.None;
+            // A recheck must forget both the old bundle and its MSI.
+            DetectBegin += (s, e) => installed = new Installation {
+                Registered = e.RegistrationType != RegistrationType.None
+            };
             DetectRelatedMsiPackage += (s, e) => {
                 if (e.PackageId != "KilnMsi") return;
                 installed.Newer |= e.Operation == RelatedOperation.Downgrade;
                 installed.Related(e.Version);
             };
             DetectRelatedBundle += (s, e) => {
-                if (e.RelationType == RelationType.Upgrade) installed.Related(e.Version);
+                if (e.RelationType == RelationType.Upgrade) installed.Related(e.Version, bundle: true);
             };
             DetectPackageComplete += (s, e) => {
                 if (e.PackageId != "KilnMsi") return;
@@ -140,12 +160,26 @@ namespace Kiln.Setup
             }));
         }
 
+        internal static HwndSource CreateSilentOwner()
+        {
+            return new HwndSource(new HwndSourceParameters("Kiln Setup")
+            {
+                WindowStyle = unchecked((int)0x80000000), // WS_POPUP, never shown
+                Width = 1, Height = 1
+            });
+        }
+
         private void Begin()
         {
             if (command.Display == Display.Full)
             {
                 window = new SetupWindow(Theme.Current()) { Close = Exit, Start = Start };
                 handle = window.Show();
+            }
+            else
+            {
+                silentOwner = CreateSilentOwner();
+                handle = silentOwner.Handle;
             }
             engine.CloseSplashScreen();
             if (command.Action == LaunchAction.Help)
@@ -162,6 +196,17 @@ namespace Kiln.Setup
                 installed.Registered, installed.Previous, installed.Same, installed.Newer, command.Action, code));
             if (code == 1638 && !installed.Newer)
             {
+                if (installed.LegacyBundle != null && !installed.Same)
+                {
+                    engine.Log(LogLevel.Standard, "Uninstall Kiln " + installed.LegacyBundle +
+                        " in Windows Settings > Apps before installing this version.");
+                    if (window == null) { result = code; Exit(); return; }
+                    window.Migrate(installed.LegacyBundle, rechecking, () => {
+                        rechecking = true;
+                        Post(() => engine.Detect(handle));
+                    });
+                    return;
+                }
                 End(code, "Kiln " + SetupWindow.Version + " is already installed",
                     "Use the original installer or Windows Settings > Apps to manage this copy.");
                 return;
@@ -266,6 +311,7 @@ namespace Kiln.Setup
             if (finished) return;
             finished = true;
             if (window != null && window.View.IsVisible) window.View.Hide();
+            if (silentOwner != null) silentOwner.Dispose();
             ui.BeginInvokeShutdown(DispatcherPriority.Normal);
         }
     }

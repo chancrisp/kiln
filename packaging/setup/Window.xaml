@@ -123,6 +123,7 @@
       <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Stroke}" Padding="30,18">
         <DockPanel LastChildFill="False">
           <Button x:Name="Remove" Content="_Uninstall" DockPanel.Dock="Left" Visibility="Collapsed"/>
+          <Button x:Name="Apps" Content="_Open Windows Apps" DockPanel.Dock="Left" Visibility="Collapsed"/>
           <Button x:Name="Primary" DockPanel.Dock="Right" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" MinWidth="144"/>
           <Button x:Name="Back" DockPanel.Dock="Right" MinWidth="98" Margin="0,0,10,0" Content="_Cancel"/>
         </DockPanel>

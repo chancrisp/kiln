@@ -3,6 +3,7 @@ a format in the side pane, and the new file is saved next to the original.
 
 ## What's new
 
+- Setup can now run silently during installation, repair and removal.
 - Setup shows the most recent installed version when Windows reports more
   than one. It tells you whether to quit Kiln or wait for another installer.
 - **Open release page** makes it clear when Kiln will open GitHub in your
@@ -10,9 +11,14 @@ a format in the side pane, and the new file is saved next to the original.
 
 ## Updating Kiln
 
-From 0.2.1, choose **Settings > About > Check for updates**. If Setup is
-available, choose **Get the update**, then **Install update**. Quit Kiln
-before continuing in Setup. Portable users can download the new ZIP below.
+If you installed 0.2.1 with **Kiln Setup**, its uninstaller cannot run in
+the background. Finish conversions and quit Kiln. In the new Setup, select
+**Open Windows Apps** and uninstall Kiln 0.2.1. Return to Setup, select
+**Check again**, then **Install Kiln**. Your settings and saved workflows
+stay in place.
+
+Standalone MSI installations can update directly. Portable users can
+download the new ZIP below.
 
 Moving from 0.1.0 or 0.2.0? Download the installer below, finish your
 conversions and quit Kiln. If Kiln is in the system tray, right-click

@@ -48,10 +48,10 @@ original, with **Show in folder** on its row.
 - **Standalone MSI.** Use `Kiln-<version>-x64.msi` for managed installations. Both installers add Kiln to Program Files, Start, PATH and Open with, plus Send to for the installing account.
 - **Portable.** Unzip `Kiln-<version>-x64-portable.zip` anywhere and run `kiln-app.exe`.
 
-**Kiln 0.2.2 is unsigned.** Windows SmartScreen may show a warning. Download
+**Kiln 0.2.3 is unsigned.** Windows SmartScreen may show a warning. Download
 Setup, the MSI or the portable ZIP from [Kiln releases](https://github.com/chancrisp/kiln/releases).
 In PowerShell, open the download folder and run
-`Get-FileHash .\Kiln-0.2.2-x64-Setup.exe -Algorithm SHA256`, substituting
+`Get-FileHash .\Kiln-0.2.3-x64-Setup.exe -Algorithm SHA256`, substituting
 the exact filename you downloaded. Compare the hash with the matching
 line in `SHA256SUMS.txt` on that release. If it differs, do not run the file.
 See the [code signing policy](docs/code-signing-policy.md).
@@ -126,9 +126,16 @@ If a newer release offers Setup, **Get the update** asks before downloading.
 Kiln checks the size and SHA-256 against GitHub's release information.
 **Install update** asks again before opening Setup. Finish any conversions
 and quit Kiln before continuing. For portable copies or when Kiln can't
-verify the installer, use the GitHub release page. In 0.2.2 this button
+verify the installer, use the GitHub release page. In 0.2.3 this button
 is labeled **Open release page**. Microsoft Store copies update
 through the Store. See [PRIVACY.md](PRIVACY.md) for network and storage details.
+
+**Upgrading from 0.2.1 Setup** requires one extra step because its
+uninstaller cannot run in the background. Finish conversions and quit Kiln.
+In 0.2.3 Setup, select **Open Windows Apps** and uninstall Kiln 0.2.1.
+Return to Setup, select **Check again**, then **Install Kiln**. Your
+settings and saved workflows stay in place. Standalone MSI installations
+can update directly. Portable copies are unaffected.
 
 **Uninstalling** removes Kiln's programs, its Start menu entry, its start-up
 entry and its Open with and Send to entries. It keeps your settings in

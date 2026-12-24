@@ -10,7 +10,7 @@ Kiln is offline unless you ask it to update. It never checks, downloads or insta
 2. **Get the update**, in a Kiln installed by its installer or MSI, asks you first, then downloads the installer from GitHub (`github.com`, which passes the download to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`). Kiln follows no other address. In a portable copy, or when Kiln can't get a verified installer, **Open release page** opens GitHub in your browser.
 3. **Install update** asks you again, then opens the downloaded installer. Kiln sends nothing. Windows may check the file with Microsoft Defender and SmartScreen, as it does for any download, under Microsoft's own terms.
 
-Each request carries what any HTTPS request does, such as your IP address, and the program name and version (`Kiln/0.2.2`). It carries nothing about your files or your PC. GitHub's privacy statement covers these requests: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+Each request carries what any HTTPS request does, such as your IP address, and the program name and version (`Kiln/0.2.3`). It carries nothing about your files or your PC. GitHub's privacy statement covers these requests: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
 The Microsoft Store version has no update button; the Store updates it.
 

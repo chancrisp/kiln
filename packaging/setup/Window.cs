@@ -50,6 +50,17 @@ namespace Kiln.Setup
             Button("Back").Click += delegate { back(); };
             Button("Dismiss").Click += delegate { Close(); };
             Button("Remove").Click += delegate { Remove(true); };
+            Button("Apps").Click += delegate {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("ms-settings:appsfeatures") { UseShellExecute = true });
+                    Button("Primary").Focus();
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    Get<TextBlock>("Heading").Text = "Open Windows Settings > Apps manually";
+                }
+            };
             View.Closing += (s, e) => { e.Cancel = busy; };
             View.Closed += delegate { Close(); };
             View.PreviewKeyDown += (s, e) => {
@@ -67,7 +78,8 @@ namespace Kiln.Setup
         }
 
         private void Page(string heading, string detail, string label, Action next,
-                          bool location = false, bool maintenance = false, bool progress = false)
+                          bool location = false, bool maintenance = false, bool progress = false,
+                          bool migration = false)
         {
             busy = progress;
             if (!busy)
@@ -83,6 +95,7 @@ namespace Kiln.Setup
             Visible("Meter", progress);
             Visible("Terms", !progress);
             Visible("Remove", maintenance);
+            Visible("Apps", migration);
             Visible("Primary", label != null);
             Visible("Back", !progress && label != "_Close");
             Button("Dismiss").IsEnabled = !busy;
@@ -91,6 +104,21 @@ namespace Kiln.Setup
             primary = next;
             back = () => Close();
             if (label != null) Button("Primary").Focus();
+        }
+
+        internal void Migrate(string version, bool rechecking, Action detect)
+        {
+            string name = "Kiln " + version;
+            Page(rechecking ? name + " is still installed" : "Uninstall " + name + " first",
+                 "Finish any conversions and quit Kiln.\n" +
+                 "In Windows Settings > Apps, uninstall " + name + ".\n" +
+                 "When it finishes, return here and select Check again.\n\n" +
+                 "Your settings and saved workflows will stay in place.",
+                 "Check _again", () => {
+                     Page("Checking for Kiln…", "", null, null);
+                     detect();
+                 }, migration: true);
+            if (!rechecking) Button("Apps").Focus();
         }
 
         internal void Ready(string previous, bool maintenance)

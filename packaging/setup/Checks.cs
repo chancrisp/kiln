@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -11,6 +12,12 @@ namespace Kiln.Setup
     // Test build only. No Burn engine or installer is started.
     internal static class Checks
     {
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr handle);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr handle);
+
         private static void Require(bool ok, string test)
         {
             if (!ok) throw new InvalidOperationException(test);
@@ -43,6 +50,13 @@ namespace Kiln.Setup
             Require(Theme.Read(new StringReader("[other]\ntheme = 'dark'")) == "system", "scope");
             Require(SetupWindow.Text("License").Contains("GNU GENERAL PUBLIC LICENSE"), "license");
             Require(SetupWindow.Text("Notice").Contains("MS-RL"), "notice");
+            IntPtr parent;
+            using (var owner = Setup.CreateSilentOwner())
+            {
+                parent = owner.Handle;
+                Require(IsWindow(parent) && !IsWindowVisible(parent), "silent setup has an invisible owner");
+            }
+            Require(!IsWindow(parent), "silent owner released");
             var state = new Installation();
             Require(state.Check(LaunchAction.Install) == 0, "fresh install");
             Require(state.Check(LaunchAction.Uninstall) == 1605, "absent uninstall");
@@ -51,6 +65,25 @@ namespace Kiln.Setup
             state.Related("0.2.1.0");
             state.Related("0.2.0");
             Require(state.Previous == "0.2.1", "most recent previous version regardless of detection order");
+            Require(state.LegacyBundle == null && state.Check(LaunchAction.Install) == 0,
+                    "standalone 0.2.1 MSI upgrades directly");
+            var legacy = new Installation();
+            legacy.Related("0.2.2", bundle: true);
+            Require(legacy.LegacyBundle == "0.2.2" && legacy.Check(LaunchAction.Install) == 1638,
+                    "held draft bundle detected");
+            legacy.Related("0.2.1.0", bundle: true);
+            legacy.Related("0.2.2");
+            Require(legacy.LegacyBundle == "0.2.1" && legacy.Previous == "0.2.2",
+                    "oldest broken bundle first, regardless of MSI detection order");
+            Require(legacy.Check(LaunchAction.Install) == 1638,
+                    "no automatic upgrade through a broken cached uninstaller");
+            var published = new Installation();
+            published.Related("0.2.1");
+            published.Related("0.2.1", bundle: true);
+            Require(published.Check(LaunchAction.Install) == 1638, "published Setup requires migration");
+            published.Registered = true;
+            Require(published.Check(LaunchAction.Uninstall) == 0 && published.Check(LaunchAction.Repair) == 0,
+                    "a stale registration cannot block current maintenance");
             state.Related(SetupWindow.Version + ".0");
             Require(state.Check(LaunchAction.Install) == 1638, "same MSI");
             Require(state.Check(LaunchAction.Repair) == 1638, "unowned repair");
@@ -60,11 +93,29 @@ namespace Kiln.Setup
             Require(state.Check(LaunchAction.Install) == 1638, "newer MSI");
             Require(state.Check(LaunchAction.Uninstall) == 0, "stale registration");
             var newer = new Installation();
-            newer.Related("100.0.0");
+            newer.Related("100.0.0", bundle: true);
             Require(newer.Check(LaunchAction.Install) == 1638, "newer bundle");
             var page = new SetupWindow("dark");
             var chosen = LaunchAction.Unknown;
             page.Start = a => chosen = a;
+            int detections = 0;
+            var apps = page.Get<Button>("Apps");
+            var primary = page.Get<Button>("Primary");
+            page.Migrate(published.LegacyBundle, false, () => detections++);
+            Require(apps.Visibility == Visibility.Visible && page.Get<Button>("Back").Visibility == Visibility.Visible &&
+                    page.Get<Button>("Remove").Visibility == Visibility.Collapsed &&
+                    page.Get<TextBlock>("Heading").Text.Contains("0.2.1"), "guided removal only");
+            Capture(page, directory, "migration");
+            primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(detections == 1 && primary.Visibility == Visibility.Collapsed &&
+                    apps.Visibility == Visibility.Collapsed, "only one detection at a time");
+            page.Migrate(published.LegacyBundle, true, () => detections++);
+            Require(page.Get<TextBlock>("Heading").Text.Contains("still installed"), "retry feedback");
+            primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            page.Ready(null, false);
+            Require(detections == 2 && chosen == LaunchAction.Unknown && apps.Visibility == Visibility.Collapsed &&
+                    primary.Content.ToString() == "_Install Kiln", "fresh consent after removal");
             page.Ready(state.Previous, false);
             Require(page.Get<TextBlock>("Heading").Text == "Update Kiln 0.2.1 to " + SetupWindow.Version,
                     "upgrade heading");
