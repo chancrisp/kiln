@@ -147,15 +147,17 @@ docs/readme        the README's pictures
 
 ## Making a release
 
-Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`. It runs
+Pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`. It runs
 CI's checks, checks the tag is `v` and the version in `Cargo.toml`, and builds
 the MSI, the portable ZIP, Kiln's source ZIP, FFmpeg's source ZIP, the
-symbols ZIP and `SHA256SUMS.txt`. It signs the programs and the MSI, checks
-every signature, and attaches the files to a draft release of this repository,
-which a person publishes. Running it by hand from Actions makes the same files
-on the run without a release. Signing is set up as `packaging/SIGNING.md`
-describes. A tag that isn't signed stops, except the one tag the variable
-`KILN_UNSIGNED_RELEASE` names (the first release, v0.1.0).
+symbols ZIP and `SHA256SUMS.txt`. The workflow attaches these files to a draft
+release for a maintainer to review and publish. A manual run keeps the files
+as workflow artifacts without creating a release.
+
+For signed releases, the workflow signs the programs and MSI and verifies
+the signatures. An unsigned release requires an exact tag match in
+`KILN_UNSIGNED_RELEASE`. See [Signing Kiln's releases](packaging/SIGNING.md)
+for the v0.2.0 exception.
 
 Once the release is published, `packaging\winget.ps1 -Dist <folder>` reads the
 MSI's SHA-256 from that folder's `SHA256SUMS.txt` and writes the winget

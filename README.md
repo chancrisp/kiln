@@ -44,10 +44,10 @@ original, with **Show in folder** on its row.
 - **Installer.** `Kiln-<version>-x64.msi` installs into Program Files, adds a Start menu entry and puts `kiln` on PATH. It also adds Kiln to Open with for the files it converts, and, for the account that installs it, to Send to.
 - **Portable.** Unzip `Kiln-<version>-x64-portable.zip` anywhere and run `kiln-app.exe`.
 
-**Kiln 0.1.0 is unsigned.** Windows may show a warning. Download the MSI or
+**Kiln 0.2.0 is unsigned.** Windows SmartScreen may show a warning. Download the MSI or
 portable ZIP from [Kiln releases](https://github.com/chancrisp/kiln/releases).
 In PowerShell, open the download folder and run
-`Get-FileHash .\Kiln-0.1.0-x64.msi -Algorithm SHA256`. For the portable
+`Get-FileHash .\Kiln-0.2.0-x64.msi -Algorithm SHA256`. For the portable
 version, use the ZIP filename instead. Compare the hash with the matching
 line in `SHA256SUMS.txt` on that release. If it differs, do not run the file.
 See the [code signing policy](docs/code-signing-policy.md).

@@ -10,7 +10,16 @@ The repository variable `KILN_SIGNING` chooses the service:
 | `azure` | Azure Artifact Signing (the fallback) | Chandler Crisp |
 | not set | Nothing is signed | — |
 
-The one-time unsigned exception for v0.1.0 is over. Leave `KILN_UNSIGNED_RELEASE` unset. Verify both signing rounds in a manual run before tagging.
+## Unsigned release for v0.2.0
+
+For this tag only, leave `KILN_SIGNING` unset and set the repository variable
+`KILN_UNSIGNED_RELEASE` to `v0.2.0`. The workflow checks the exact tag and
+the workspace version. Verify the draft's five downloads against
+`SHA256SUMS.txt` and confirm the unsigned warning before publishing.
+Clear the exception after the draft is built, including if the release is
+abandoned. Leave it unset for subsequent releases.
+
+For signed releases, verify both signing rounds in a manual run before tagging.
 
 ## What is signed
 

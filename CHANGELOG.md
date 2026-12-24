@@ -6,6 +6,8 @@ All notable changes to Kiln are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
 ### Added
 
 - Save conversion settings and chain tools into workflows shared by the app
@@ -96,4 +98,5 @@ The first version.
 The detailed log of how 0.1.0 was built is in
 [docs/development-log-0.1.0.md](docs/development-log-0.1.0.md).
 
+[0.2.0]: https://github.com/chancrisp/kiln/releases/tag/v0.2.0
 [0.1.0]: https://github.com/chancrisp/kiln/releases/tag/v0.1.0

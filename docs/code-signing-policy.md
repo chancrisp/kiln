@@ -1,12 +1,10 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+**Kiln 0.2.0 and 0.1.0 are unsigned.** Windows SmartScreen may warn when you run the installer or the portable app. Download Kiln from [GitHub Releases](https://github.com/chancrisp/kiln/releases) and compare the file's SHA-256 hash with `SHA256SUMS.txt` from the same release. A matching hash checks file integrity. It does not verify the publisher's identity.
 
-Kiln 0.1.0 is unsigned. The workflow `.github/workflows/release.yml` builds releases on GitHub's runners from this repository. The planned SignPath process requires manual approval before signing. How it works is in [packaging/SIGNING.md](../packaging/SIGNING.md).
+The [release workflow](../.github/workflows/release.yml) builds the packages from this repository on GitHub's runners. Future signed releases will identify the signing provider in their release notes. See [Signing Kiln's releases](../packaging/SIGNING.md) for details.
 
 The planned SignPath request covers `kiln-app.exe`, `kiln.exe` and the MSI installer. FFmpeg and LAME are upstream components. Kiln excludes `lame_enc.dll` from SignPath until the Foundation confirms eligibility. The Azure fallback still requires a signed LAME DLL.
-
-Signing starts with the first release after SignPath Foundation accepts the project.
 
 ## Team roles
 
