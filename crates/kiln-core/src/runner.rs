@@ -216,6 +216,7 @@ pub enum JobEvent {
 
 struct Job {
     id: JobId,
+    before: Option<Box<dyn FnOnce() + Send>>,
     kind: JobKind,
     options: Options,
     cancel: CancelToken,
@@ -597,6 +598,16 @@ impl Runner {
     }
 
     pub fn submit(&self, kind: JobKind, options: Options) -> JobId {
+        self.submit_with_start(kind, options, None)
+    }
+
+    /// Run an optional observation on the worker before conversion starts. A job cancelled while queued may never call it.
+    pub fn submit_with_start(
+        &self,
+        kind: JobKind,
+        options: Options,
+        before: Option<Box<dyn FnOnce() + Send>>,
+    ) -> JobId {
         let id = JobId(self.next.fetch_add(1, Ordering::Relaxed));
         let cancel = CancelToken::new();
         self.cancels.lock().unwrap().insert(id, cancel.clone());
@@ -609,6 +620,7 @@ impl Runner {
         };
         let job = Job {
             id,
+            before,
             kind,
             options,
             cancel,
@@ -839,18 +851,29 @@ fn run(me: &Shared, job: Job, slots: Option<&Slots>) {
             }
         }
         let mut engine = None;
-        let result = caught(&job.cancel, &doing, || match &job.kind {
-            JobKind::Convert { input, target } => kiln
-                .convert_outputs_reporting(input, target, &job.options, &mut progress, &job.cancel)
-                .map(|(files, name)| {
-                    engine = Some(name);
-                    files
-                }),
-            JobKind::Workflow { input, flow } => {
-                flow.run(kiln, input, &job.options, &mut progress, &job.cancel)
+        let result = caught(&job.cancel, &doing, || {
+            if let Some(before) = job.before {
+                before();
             }
-            JobKind::Tool { tool, inputs } => {
-                kiln.run_tool_with(*tool, inputs, &job.options, &mut progress, &job.cancel)
+            match &job.kind {
+                JobKind::Convert { input, target } => kiln
+                    .convert_outputs_reporting(
+                        input,
+                        target,
+                        &job.options,
+                        &mut progress,
+                        &job.cancel,
+                    )
+                    .map(|(files, name)| {
+                        engine = Some(name);
+                        files
+                    }),
+                JobKind::Workflow { input, flow } => {
+                    flow.run(kiln, input, &job.options, &mut progress, &job.cancel)
+                }
+                JobKind::Tool { tool, inputs } => {
+                    kiln.run_tool_with(*tool, inputs, &job.options, &mut progress, &job.cancel)
+                }
             }
         });
         if let (Ok(_), Some(name)) = (&result, engine) {
@@ -1526,6 +1549,7 @@ mod tests {
             cancels.lock().unwrap().insert(JobId(n), cancel.clone());
             Job {
                 id: JobId(n),
+                before: None,
                 kind: convert("sample.mov", "mp4"),
                 options: out_to(&dir),
                 cancel,

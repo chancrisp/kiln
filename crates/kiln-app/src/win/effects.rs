@@ -733,6 +733,9 @@ pub(super) mod script {
             s.borrow_mut().get_or_insert(f);
         });
         Ok(match (effect, reply) {
+            (Effect::Workflows { then, .. }, Reply::Ok(true)) => {
+                answered(then, super::super::workflows::Choice::Close)
+            }
             (Effect::Ask { then, .. }, Reply::Button(b)) => answered(then, b),
             (effect @ Effect::Ask { .. }, Reply::InWindow) => return Err(effect),
             (

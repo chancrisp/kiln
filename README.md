@@ -248,7 +248,9 @@ conversion or tool on that file.
 - **Fit selection to size** uses one limit for all the selected files. It
   works separately from workflow steps. Choose an output folder and enter
   the total in decimal MB. Kiln checks the combined bytes before saving.
-  Files that already fit their share are copied unchanged. If saving stops
+  If a file needs more space, Kiln can shrink an earlier result to make
+  room. Files that fit their final share are copied unchanged. Fit saves
+  to one folder and keeps history for this session. If saving stops
   partway through, **History and results** lists the saved files. **Retry
   unfinished** uses the remaining space under the same size limit.
 - **Save to...** runs the workflow in a folder you choose. **Keep subfolders**
@@ -260,8 +262,10 @@ conversion or tool on that file.
 - **Watch folder** uses the first selected file’s extension. Choose separate
   input and output folders and confirm the rule. Only new, stable files
   directly inside the folder are processed. A different file arriving under
-  a used name counts as new. Editing the same file does not run the rule
-  again. Results cannot feed another rule.
+  a used name counts as new. If a file changes while queued, Kiln waits
+  for it to settle again. Once accepted, each file stays open for reading
+  only until its conversion finishes. Editing a processed file does not
+  run the rule again. Results cannot feed another rule.
   A rule keeps a copy of the steps you chose. Editing or deleting the
   workflow later leaves that rule alone.
 - Open **Folder rules...** to view the locations and steps for each rule.
@@ -273,6 +277,9 @@ conversion or tool on that file.
   confirm the folders to start watching again. Files already present,
   including those added during a pause, are skipped.
 - **Retry unfinished** retries unchanged failed or interrupted inputs.
+  After **Run**, each retry uses that file’s original destination. A saved
+  result Kiln cannot verify stays listed but cannot be retried, shared or
+  undone from history.
   **Undo batch** asks before moving unchanged copies from this session to
   the Recycle Bin. History stays in memory by default. Select **Save batch
   history on this PC** before **Save to...** or **Watch folder** to keep

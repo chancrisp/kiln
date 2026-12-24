@@ -220,11 +220,9 @@ fn write_profile(profile: &Path) -> Result<()> {
 /// characters, whose job folder was 117 even by its short name (D48).
 const PROFILE_ROOT_MAX: usize = 80;
 
-/// The job's LibreOffice profile. It goes in the job's folder, and with it,
-/// unless that folder's path is too long even by its short name; then in
-/// `%LOCALAPPDATA%\Kiln\lo`, in its own locked job folder, removed when
-/// this is dropped. Any left there by a Kiln that has since closed are
-/// cleared first, as old job folders are.
+/// Keep the profile inside the job when possible. Otherwise use a locked
+/// job under Kiln/lo in local app data or the temporary directory. Both
+/// fallbacks use the same stale-job cleanup as ordinary conversions.
 struct Profile {
     /// The folder, by its short name, given to LibreOffice.
     dir: PathBuf,
@@ -234,22 +232,54 @@ struct Profile {
 
 impl Profile {
     fn make(work: &Path, local: Option<&Path>) -> Result<Self> {
-        let in_job = short_path(work).join("lo");
-        let Some(local) = local.filter(|_| in_job.as_os_str().len() > PROFILE_ROOT_MAX) else {
+        Self::with_roots(work, local, &std::env::temp_dir())
+    }
+
+    fn with_roots(work: &Path, local: Option<&Path>, temp: &Path) -> Result<Self> {
+        if short_path(work).join("lo").as_os_str().len() <= PROFILE_ROOT_MAX {
             return Ok(Self {
                 dir: make_profile(work)?,
                 _own: None,
             });
-        };
-        let root = local.join("Kiln").join("lo");
-        crate::job::sweep_stale_jobs(&root);
-        // Concurrent chains can both be in a folder named step-1. Give
-        // each profile its own lock and lifetime, even across processes.
-        let own = WorkDir::create(&root)?;
-        write_profile(own.path())?;
-        Ok(Self {
-            dir: short_path(own.path()),
-            _own: Some(own),
+        }
+        // A deep step folder need not mean TEMP itself is too long. Try
+        // both private roots and check the actual name, including its ID.
+        let mut failures = Vec::new();
+        for base in local.into_iter().chain([temp]) {
+            let root = base.join("Kiln").join("lo");
+            if !base.is_absolute() || short_path(base).as_os_str().len() >= PROFILE_ROOT_MAX {
+                continue;
+            }
+            crate::job::sweep_stale_jobs(&root);
+            let attempt = || -> Result<Option<Self>> {
+                let own = WorkDir::compact(&root)?;
+                let dir = short_path(own.path());
+                if dir.as_os_str().len() > PROFILE_ROOT_MAX {
+                    return Ok(None);
+                }
+                write_profile(&dir)?;
+                Ok(Some(Self {
+                    dir,
+                    _own: Some(own),
+                }))
+            };
+            match attempt() {
+                Ok(Some(profile)) => return Ok(profile),
+                Ok(None) => {}
+                Err(error) => failures.push(error.to_string()),
+            }
+        }
+        if !failures.is_empty() {
+            return Err(Error::EngineFailed {
+                engine: ENGINE,
+                summary: "Couldn't create a LibreOffice profile. Choose a short, writable temporary folder and try again.".into(),
+                details: failures.join("\n"),
+            });
+        }
+        Err(Error::EngineFailed {
+            engine: ENGINE,
+            summary: "The LibreOffice profile path is too long. Choose a shorter temporary folder and try again.".into(),
+            details: format!("The profile folder must fit within {PROFILE_ROOT_MAX} characters."),
         })
     }
 
@@ -519,6 +549,71 @@ fn skip_control(rtf: &[u8], at: usize, depth: usize, field: &mut Option<usize>) 
 mod tests {
     use super::*;
 
+    // An unusually deep TEMP is one of the conditions under test. Use a
+    // private child of a short, writable per-user root for the positive cases.
+    fn short_root() -> tempfile::TempDir {
+        let mut bases = vec![std::env::temp_dir()];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            bases.push(PathBuf::from(local).join("Temp"));
+        }
+        #[cfg(unix)]
+        bases.push(PathBuf::from("/tmp"));
+        for base in bases {
+            if base.is_absolute() && short_path(&base).as_os_str().len() <= 44 {
+                if let Ok(root) = tempfile::Builder::new().prefix("lo").tempdir_in(base) {
+                    return root;
+                }
+            }
+        }
+        panic!("LibreOffice profile tests need a short, writable temporary directory");
+    }
+
+    #[test]
+    fn a_blocked_local_root_still_uses_a_writable_temp() {
+        let temp = short_root();
+        let deep = temp.path().join("nested/".repeat(14));
+        let blocked = temp.path().join("blocked");
+        fs::write(&blocked, b"existing file").unwrap();
+        let profile = Profile::with_roots(&deep, Some(&blocked), temp.path()).unwrap();
+        assert!(profile
+            .dir()
+            .join("user/registrymodifications.xcu")
+            .is_file());
+        assert_eq!(fs::read(&blocked).unwrap(), b"existing file");
+        let path = profile.dir().to_owned();
+        drop(profile);
+        assert!(!path.exists());
+        assert!(Profile::with_roots(&deep, Some(&blocked), &deep).is_err());
+    }
+
+    #[test]
+    fn long_local_and_job_paths_never_reach_the_engine() {
+        let temp = tempfile::tempdir().unwrap();
+        let deep = temp.path().join("nested/".repeat(14));
+        let work = deep.join("step-1");
+        let local = deep.join("local");
+        fs::create_dir_all(&work).unwrap();
+        let err = Profile::with_roots(&work, Some(&local), &deep);
+        assert!(
+            matches!(err, Err(Error::EngineFailed {summary, ..}) if summary.contains("too long"))
+        );
+        let fallback = short_root();
+        let first = Profile::with_roots(&work, Some(&local), fallback.path()).unwrap();
+        let second = Profile::with_roots(&work, Some(&local), fallback.path()).unwrap();
+        assert_ne!(first.dir(), second.dir());
+        for profile in [&first, &second] {
+            assert!(profile.dir().as_os_str().len() <= PROFILE_ROOT_MAX);
+            assert!(profile
+                .dir()
+                .join("user/registrymodifications.xcu")
+                .is_file());
+        }
+        let path = first.dir().to_owned();
+        drop(first);
+        assert!(!path.exists());
+        assert!(second.dir().is_dir());
+    }
+
     #[test]
     fn the_profile_folder_is_kept_short_under_a_long_temp() {
         // D39: under a TEMP past about 100 characters LibreOffice's deep
@@ -531,7 +626,7 @@ mod tests {
             .join("job");
         fs::create_dir_all(&long).unwrap();
         assert!(long.as_os_str().len() > 110);
-        let local = tempfile::tempdir().unwrap();
+        let local = short_root();
         let profile = Profile::make(&long, Some(local.path())).unwrap();
         let profile = profile.dir();
         assert!(profile
@@ -553,7 +648,7 @@ mod tests {
     #[test]
     fn concurrent_steps_under_long_paths_keep_separate_profiles() {
         let temp = tempfile::tempdir().unwrap();
-        let local = tempfile::tempdir().unwrap();
+        let local = short_root();
         let mut root = temp.path().to_path_buf();
         // Several components stay long even on a drive with short names.
         for _ in 0..10 {
@@ -596,7 +691,7 @@ mod tests {
         }
         let work = long.join("Kiln").join("job-1-0-ab");
         fs::create_dir_all(&work).unwrap();
-        let local = tempfile::tempdir().unwrap();
+        let local = short_root();
         let home = {
             let profile = Profile::make(&work, Some(local.path())).unwrap();
             assert!(
@@ -617,7 +712,7 @@ mod tests {
         assert!(!home.exists(), "{}", home.display());
         // Under a usual TEMP it stays in the job folder, which goes with
         // the job.
-        let short = temp.path().join("job-1-1-ab");
+        let short = local.path().join("job-1-1-ab");
         fs::create_dir_all(&short).unwrap();
         let profile = Profile::make(&short, Some(local.path())).unwrap();
         assert!(fs::canonicalize(profile.dir())

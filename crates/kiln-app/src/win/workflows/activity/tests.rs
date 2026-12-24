@@ -1,5 +1,37 @@
 use super::*;
 use kiln_core::workflow::WorkflowStep;
+use std::io::Write;
+
+thread_local! {
+    static PROBE_WRITER: std::cell::RefCell<Option<(PathBuf, PathBuf, usize)>> = const { std::cell::RefCell::new(None) };
+    static FAULTS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+}
+/// Make this thread's next identity read of `path` fail.
+fn fail_next_read(path: PathBuf) {
+    FAULTS.with_borrow_mut(|f| f.push(path));
+}
+pub(super) fn injected_fault(path: &Path) -> Result<(), String> {
+    PROBE_WRITER.with_borrow_mut(|probe| {
+        if let Some((first, later, visits)) = probe {
+            if first == path {
+                *visits += 1;
+                if *visits == 2 {
+                    let err = fs::OpenOptions::new().append(true).open(later).unwrap_err();
+                    assert_eq!(err.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+                    *probe = None;
+                }
+            }
+        }
+    });
+    FAULTS.with_borrow_mut(|f| match f.iter().position(|p| p == path) {
+        Some(i) => {
+            f.remove(i);
+            Err("injected metadata error".into())
+        }
+        None => Ok(()),
+    })
+}
+
 const IMAGE: &[u8] = include_bytes!("../../../../../../tests/fixtures/photo.png");
 fn job(d: &Path) -> Export {
     let dest = d.join("out");
@@ -23,6 +55,16 @@ fn job(d: &Path) -> Export {
         meter: Default::default(),
     }
 }
+#[test]
+fn history_does_not_replace_an_existing_unreadable_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.toml");
+    fs::write(&path, b"partial =").unwrap();
+    assert!(write_new(&path, &std::collections::BTreeMap::from([("version", 1)])).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"partial =");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn edits_that_preserve_length_and_last_write_time_are_not_undoable() {
     let d = tempfile::tempdir().unwrap();
@@ -71,16 +113,13 @@ fn history_never_adopts_a_replacement_between_save_and_batch_completion() {
         stamps.extend(news.stamps);
     }
     let unchanged = stamps[2].path.clone();
-    j.book
-        .remember(Arc::new(j.flow), vec![(input, stamps, None)]);
-    for _ in 0..100 {
-        if let Some(record) = j.book.list().first() {
-            assert_eq!(record.outputs(), [unchanged]);
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("history did not record the batch");
+    let finished = Finished {
+        source: Stamp::read(&input).unwrap(),
+        dest: d.path().join("out"),
+        result: Ok(stamps),
+    };
+    j.book.remember(Arc::new(j.flow), vec![finished]);
+    assert_eq!(j.book.list()[0].outputs(), [unchanged]);
 }
 
 #[test]
@@ -344,7 +383,9 @@ fn watches_ignore_existing_unstable_unrelated_and_already_converted_files() {
     assert!(seen.update(look()).is_empty());
     assert!(seen.update(look()).is_empty());
     drop(f);
-    assert_eq!(seen.update(look()), vec![next]);
+    let ready = seen.update(look());
+    assert_eq!(ready, [Stamp::read(&next).unwrap()]);
+    seen.accept(ready, &[]);
     assert!(seen.update(look()).is_empty());
 }
 #[test]
@@ -369,7 +410,9 @@ fn an_incomplete_scan_never_reclassifies_existing_files_as_arrivals() {
     for next in [look(), missing(), look()] {
         assert!(seen.update(next).is_empty());
     }
-    assert_eq!(seen.update(look()), [path]);
+    let ready = seen.update(look());
+    assert_eq!(ready, [Stamp::read(&path).unwrap()]);
+    seen.accept(ready, &[]);
     assert!(seen.update(look()).is_empty());
 }
 
@@ -379,7 +422,7 @@ fn a_stopped_rule_does_not_block_starting_again() {
     let j = job(d.path());
     let dir = d.path().join("incoming");
     fs::create_dir(&dir).unwrap();
-    let w = Watch::start(dir.clone(), "png".into(), j.clone(), &[]).unwrap();
+    let w = Watch::start(dir.clone(), "png".into(), j.clone(), &[], |_| {}).unwrap();
     let moved = d.path().join("unavailable");
     fs::rename(&dir, &moved).unwrap();
     let worker = w.thread.as_ref().unwrap();
@@ -392,7 +435,7 @@ fn a_stopped_rule_does_not_block_starting_again() {
     }
     assert!(worker.is_finished());
     fs::rename(&moved, &dir).unwrap();
-    let new_rule = Watch::start(dir, "png".into(), j, std::slice::from_ref(&w));
+    let new_rule = Watch::start(dir, "png".into(), j, std::slice::from_ref(&w), |_| {});
     let mut current = vec![w, new_rule.expect("a stopped rule still owns the folder")];
     let message = Watch::refresh(&mut current, false).unwrap();
     assert!(
@@ -414,16 +457,24 @@ fn a_real_watcher_writes_a_copy_and_stops() {
     let dir = d.path().join("in");
     fs::create_dir(&dir).unwrap();
     let out = j.opts.out_dir.as_ref().unwrap().clone();
-    assert!(Watch::start(out.clone(), "png".into(), j.clone(), &[]).is_err());
-    let w = Watch::start(dir.clone(), "png".into(), j.clone(), &[]).unwrap();
+    assert!(Watch::start(out.clone(), "png".into(), j.clone(), &[], |_| {}).is_err());
+    let w = Watch::start(dir.clone(), "png".into(), j.clone(), &[], |_| {}).unwrap();
     let mut reverse = j.clone();
     reverse.opts.out_dir = Some(dir.clone());
-    assert!(Watch::start(out.clone(), "jpg".into(), reverse, std::slice::from_ref(&w)).is_err());
+    assert!(Watch::start(
+        out.clone(),
+        "jpg".into(),
+        reverse,
+        std::slice::from_ref(&w),
+        |_| {}
+    )
+    .is_err());
     assert!(Watch::start(
         dir.clone(),
         "PNG".into(),
         j.clone(),
-        std::slice::from_ref(&w)
+        std::slice::from_ref(&w),
+        |_| {}
     )
     .is_err());
     let input = dir.join("test.png");
@@ -451,4 +502,276 @@ fn a_real_watcher_writes_a_copy_and_stops() {
     assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
     assert!(out.join("test.jpg").is_file());
     assert_eq!(fs::read(&input).unwrap(), IMAGE);
+}
+
+/// Scans of `dir` until its new files settle.
+fn settle(seen: &mut Arrivals, dir: &Path) -> Vec<Stamp> {
+    assert!(seen.update(scan(dir, "png").unwrap()).is_empty());
+    seen.update(scan(dir, "png").unwrap())
+}
+
+#[test]
+fn an_arrival_that_goes_while_queued_does_not_strand_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let j = job(d.path());
+    let out = d.path().join("out");
+    let dir = d.path().join("in");
+    fs::create_dir(&dir).unwrap();
+    let mut seen = Arrivals::new(scan(&dir, "png").unwrap());
+    for name in ["move.png", "stay.png"] {
+        fs::write(dir.join(name), IMAGE).unwrap();
+    }
+    let ready = settle(&mut seen, &dir);
+    assert_eq!(ready.len(), 2);
+    // The queue was held until here.
+    fs::rename(dir.join("move.png"), d.path().join("moved.png")).unwrap();
+    let mut refused = vec![];
+    let cancel = CancelToken::new();
+    let record = j.take(ready.clone(), &mut refused, &cancel).unwrap();
+    assert_eq!(refused, [dir.join("move.png")]);
+    assert_eq!(record.unwrap().outputs(), [out.join("stay.jpg")]);
+    seen.accept(ready, &refused);
+    // It comes back beside a later file. Both are new, the survivor isn't.
+    fs::rename(d.path().join("moved.png"), dir.join("move.png")).unwrap();
+    fs::write(dir.join("later.png"), IMAGE).unwrap();
+    let ready = settle(&mut seen, &dir);
+    assert_eq!(ready.len(), 2);
+    refused.clear();
+    let record = j.take(ready, &mut refused, &cancel).unwrap().unwrap();
+    assert!(refused.is_empty());
+    assert_eq!(record.outputs().len(), 2);
+    assert_eq!(fs::read_dir(out).unwrap().count(), 3);
+    // With every file gone there is nothing to record, and no error.
+    let gone = vec![Stamp::unverified(&dir.join("gone.png"), 1)];
+    assert!(j.take(gone, &mut refused, &cancel).unwrap().is_none());
+    assert_eq!(j.book.list().len(), 2);
+}
+
+#[test]
+fn an_arrival_replaced_while_queued_waits_for_its_writer_and_settles_again() {
+    let d = tempfile::tempdir().unwrap();
+    let j = job(d.path());
+    let out = d.path().join("out");
+    let dir = d.path().join("in");
+    fs::create_dir(&dir).unwrap();
+    let input = dir.join("email.png");
+    let mut seen = Arrivals::new(scan(&dir, "png").unwrap());
+    fs::write(&input, IMAGE).unwrap();
+    let ready = settle(&mut seen, &dir);
+    fs::rename(&input, d.path().join("aside.png")).unwrap();
+    let mut writer = fs::File::create(&input).unwrap();
+    writer.write_all(&IMAGE[..201]).unwrap();
+    let cancel = CancelToken::new();
+    let mut refused = vec![];
+    assert!(j
+        .take(ready.clone(), &mut refused, &cancel)
+        .unwrap()
+        .is_none());
+    seen.accept(ready, &refused);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    // Unchanged is not enough while the writer still has it open.
+    for _ in 0..3 {
+        assert!(seen.update(scan(&dir, "png").unwrap()).is_empty());
+    }
+    writer.write_all(&IMAGE[201..]).unwrap();
+    drop(writer);
+    let ready = settle(&mut seen, &dir);
+    assert_eq!(ready.len(), 1);
+    // The same file, reopened by a writer just before its turn.
+    let writer = fs::OpenOptions::new().append(true).open(&input).unwrap();
+    refused.clear();
+    assert!(j
+        .take(ready.clone(), &mut refused, &cancel)
+        .unwrap()
+        .is_none());
+    seen.accept(ready, &refused);
+    drop(writer);
+    let ready = settle(&mut seen, &dir);
+    refused.clear();
+    let record = j.take(ready, &mut refused, &cancel).unwrap().unwrap();
+    assert_eq!(record.outputs(), [out.join("email.jpg")]);
+}
+
+#[test]
+fn a_writer_cannot_reopen_a_later_arrival_after_the_plan_is_written() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job(d.path());
+    let root = d.path().join("history");
+    j.history = Some(root.clone());
+    let paths = ["first.png", "later.png"].map(|name| d.path().join(name));
+    for p in &paths {
+        fs::write(p, IMAGE).unwrap();
+    }
+    let ready = stamps(&paths).unwrap();
+    // Probe the second file when the first input is checked for conversion.
+    // The history plan already includes both. No second batch can adopt it.
+    PROBE_WRITER.with_borrow_mut(|slot| *slot = Some((paths[0].clone(), paths[1].clone(), 0)));
+    let mut refused = vec![];
+    let cancel = CancelToken::new();
+    let record = j.take(ready, &mut refused, &cancel).unwrap().unwrap();
+    assert!(PROBE_WRITER.with_borrow(Option::is_none));
+    assert!(refused.is_empty());
+    assert_eq!(record.outputs().len(), 2);
+    assert!(record.retry().is_empty());
+    assert!(past(&root, &j.kiln, &cancel)[0].retry().is_empty());
+    assert!(fs::OpenOptions::new().append(true).open(&paths[1]).is_ok());
+}
+
+#[test]
+fn waiting_exports_and_rules_stop_without_the_queue() {
+    let d = tempfile::tempdir().unwrap();
+    let j = job(d.path());
+    let dir = d.path().join("in");
+    fs::create_dir(&dir).unwrap();
+    let busy = j.book.gate.lock().unwrap();
+    let mut w = Watch::start(dir.clone(), "png".into(), j.clone(), &[], |_| {
+        panic!("a paused rule isn't a failure")
+    })
+    .unwrap();
+    fs::write(dir.join("photo.png"), IMAGE).unwrap();
+    // A queued rule participates in quit confirmation even before its
+    // first progress event. An idle watcher must not prompt on every quit.
+    assert!(!w.busy());
+    for _ in 0..30 {
+        if w.busy() {
+            break;
+        }
+        w.thread.as_ref().unwrap().thread().unpark();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(w.busy());
+    let worker = w.end().unwrap();
+    let cancel = CancelToken::new();
+    let export = {
+        let (j, cancel, input) = (j.clone(), cancel.clone(), dir.join("photo.png"));
+        std::thread::spawn(move || j.run(&[input], &cancel))
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    cancel.cancel();
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !(worker.is_finished() && export.is_finished()) {
+        assert!(std::time::Instant::now() < until, "still waiting");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    worker.join().unwrap();
+    assert_eq!(export.join().unwrap().unwrap_err(), "Cancelled.");
+    drop(busy);
+    assert!(j.book.list().is_empty());
+    assert_eq!(fs::read_dir(d.path().join("out")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_cancelled_batch_only_journals_the_files_it_finished() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job(d.path());
+    let root = d.path().join("history");
+    j.history = Some(root.clone());
+    let paths: Vec<_> = (0..40)
+        .map(|i| {
+            let path = d.path().join(format!("{i}.png"));
+            fs::write(&path, IMAGE).unwrap();
+            path
+        })
+        .collect();
+    let cancel = CancelToken::new();
+    let run = {
+        let (j, paths, cancel) = (j.clone(), paths.clone(), cancel.clone());
+        std::thread::spawn(move || j.run(&paths, &cancel))
+    };
+    let out = d.path().join("out");
+    while !run.is_finished() && fs::read_dir(&out).unwrap().count() < 2 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    cancel.cancel();
+    let record = run.join().unwrap().unwrap();
+    let journal = record.journal.as_ref().unwrap();
+    for (i, row) in record.rows.iter().enumerate() {
+        let written = journal.join(format!("{i}.toml")).exists();
+        assert_eq!(written, row.error.is_none(), "{i}");
+    }
+    let reopened = past(&root, &j.kiln, &CancelToken::new()).pop().unwrap();
+    assert_eq!(reopened.retry(), record.retry());
+}
+
+#[test]
+fn a_saved_file_that_cannot_be_identified_is_never_converted_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job(d.path());
+    let root = d.path().join("history");
+    j.history = Some(root.clone());
+    let input = d.path().join("stamp.png");
+    fs::write(&input, IMAGE).unwrap();
+    let saved = d.path().join("out/stamp.jpg");
+    fail_next_read(d.path().join("out").join("stamp.jpg"));
+    let cancel = CancelToken::new();
+    let record = j.run(&[input], &cancel).unwrap();
+    assert!(saved.is_file());
+    assert!(FAULTS.with_borrow(Vec::is_empty), "the fault was used");
+    assert_eq!(record.rows[0].outputs[0].path, saved);
+    assert!(record.rows[0].outputs[0].bytes > 0);
+    assert!(record.has_unverified());
+    // Neither retried nor trusted, now or after a restart.
+    let reopened = past(&root, &j.kiln, &cancel).pop().unwrap();
+    for r in [&record, &reopened] {
+        assert!(r.retry().is_empty());
+        assert!(r.outputs().is_empty());
+        assert!(j.retry(r, &cancel).is_err());
+    }
+    assert_eq!(fs::read_dir(d.path().join("out")).unwrap().count(), 1);
+}
+
+/// A PDF of two blank pages.
+fn two_pages() -> Vec<u8> {
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Resources<<>>>>",
+    ];
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut table = "xref\n0 5\n0000000000 65535 f \n".to_owned();
+    for (i, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let start = pdf.len();
+    pdf += &format!("{table}trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n");
+    pdf.into_bytes()
+}
+
+#[test]
+fn split_results_keep_the_pages_that_were_identified() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job(d.path());
+    let root = d.path().join("history");
+    j.history = Some(root.clone());
+    j.flow = Workflow::new(
+        "Pages".into(),
+        vec![WorkflowStep::tool(kiln_core::Tool::SaveEachPage, &j.opts)],
+        false,
+    );
+    let input = d.path().join("plan.pdf");
+    fs::write(&input, two_pages()).unwrap();
+    let cancel = CancelToken::new();
+    let first = j.run(std::slice::from_ref(&input), &cancel).unwrap();
+    let pages = first.outputs();
+    assert_eq!(pages.len(), 2, "{:?}", first.rows[0].error);
+    // The same names are free again in a second, empty folder.
+    let again = d.path().join("again");
+    fs::create_dir(&again).unwrap();
+    j.opts.out_dir = Some(again.clone());
+    let names: Vec<_> = pages
+        .iter()
+        .map(|p| again.join(p.file_name().unwrap()))
+        .collect();
+    fail_next_read(names[1].clone());
+    let record = j.run(&[input], &cancel).unwrap();
+    let paths: Vec<_> = record.rows[0].outputs.iter().map(|s| &s.path).collect();
+    assert_eq!(paths, names.iter().collect::<Vec<_>>());
+    assert_eq!(record.outputs(), names[..1]);
+    assert!(record.retry().is_empty() && record.has_unverified());
+    for reopened in past(&root, &j.kiln, &cancel) {
+        assert_eq!(reopened.rows[0].outputs.len(), 2);
+        assert!(reopened.retry().is_empty());
+    }
 }

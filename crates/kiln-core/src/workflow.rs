@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 mod library;
 mod preview;
-pub use library::{library_dir, load_library, Workflow};
+pub use library::{library_dir, load_library, save_new_record, Workflow};
 pub use preview::{preview, Preview};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

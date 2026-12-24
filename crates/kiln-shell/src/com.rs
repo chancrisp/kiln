@@ -175,15 +175,22 @@ fn read_selection(array: &IShellItemArray) -> Result<Selection> {
             };
             let path = PathBuf::from(OsString::from_wide(name.as_wide()));
             CoTaskMemFree(Some(name.0 as *const c_void));
+            // A mixed selection can still fit one byte budget, even when
+            // it has no shared conversion. Unsupported files hide the menu.
+            if crate::selection::extension_of(&path)
+                .and_then(|ext| crate::selection::formats_for(&ext))
+                .is_none_or(|formats| formats.is_empty())
+            {
+                return Ok(Selection {
+                    files: vec![],
+                    formats: vec![],
+                });
+            }
             common.add(&path);
             files.push(path);
-            if common.is_empty() {
-                // Nothing can come back, so the rest needn't be read.
-                break;
-            }
         }
         let mut formats = common.finish();
-        if !formats.is_empty() {
+        if !files.is_empty() {
             formats.push("workflows");
         }
         Ok(Selection { files, formats })

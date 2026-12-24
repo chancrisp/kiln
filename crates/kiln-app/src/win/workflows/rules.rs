@@ -75,11 +75,51 @@ impl Entry {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// A saved rule this version can't use. It is written back as it was read,
+/// so saving another rule never loses it.
+struct Unread {
+    raw: toml::Value,
+    label: String,
+    error: String,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     version: u8,
-    rules: Vec<Spec>,
+    rules: Vec<toml::Value>,
+}
+#[derive(Serialize)]
+struct Saving<'a> {
+    version: u8,
+    rules: Vec<Row<'a>>,
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Row<'a> {
+    Rule(&'a Spec),
+    Unread(&'a toml::Value),
+}
+
+/// How a rule that ends by itself reaches the window, whichever dialogs are
+/// open. The lines wait here for the wake that comes with them.
+#[derive(Clone, Default)]
+pub(super) struct Alarm {
+    lines: Arc<Mutex<Vec<String>>>,
+    wake: Option<Wake>,
+}
+type Wake = Arc<Mutex<Box<dyn Fn() + Send>>>;
+impl Alarm {
+    fn stopped(&self, line: String) {
+        self.lines
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(line);
+        if let Some(wake) = &self.wake {
+            let wake = wake.lock().unwrap_or_else(|p| p.into_inner());
+            (*wake)();
+        }
+    }
 }
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -106,6 +146,8 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 pub(super) struct Rules {
     pub(super) workers: Vec<Watch>,
     entries: Vec<Entry>,
+    unread: Vec<Unread>,
+    alarm: Alarm,
     store: Option<(PathBuf, Option<String>)>,
 }
 impl Rules {
@@ -120,19 +162,68 @@ impl Rules {
             if saved.version != 1 {
                 return Err("This version of Kiln can't read these folder rules.".into());
             }
-            for spec in &saved.rules {
-                spec.validate(kiln)?;
+            for (i, raw) in saved.rules.into_iter().enumerate() {
+                let checked = raw
+                    .clone()
+                    .try_into::<Spec>()
+                    .map_err(|e| e.message().to_owned())
+                    .and_then(|spec| spec.validate(kiln).map(|()| spec));
+                match checked {
+                    Ok(spec) => self.entries.push(Entry {
+                        spec,
+                        remembered: true,
+                        paused: true,
+                        status: None,
+                    }),
+                    Err(error) => {
+                        let folder = raw
+                            .get("input")
+                            .and_then(toml::Value::as_str)
+                            .and_then(|p| Path::new(p).file_name())
+                            .map(|n| format!("   ·   {}", n.to_string_lossy()))
+                            .unwrap_or_default();
+                        self.unread.push(Unread {
+                            label: format!("Can't read   ·   Rule {}{folder}", i + 1),
+                            raw,
+                            error,
+                        });
+                    }
+                }
             }
-            self.entries
-                .extend(saved.rules.into_iter().map(|spec| Entry {
-                    spec,
-                    remembered: true,
-                    paused: true,
-                    status: None,
-                }));
         }
         self.store = Some((path, original));
         Ok(())
+    }
+
+    /// Say which saved rules were left out, if any.
+    pub(super) fn left_out(&self) -> Option<String> {
+        match self.unread.len() {
+            0 => None,
+            1 => Some("Can't read 1 saved folder rule. Open Folder rules to check it.".into()),
+            n => Some(format!(
+                "Can't read {n} saved folder rules. Open Folder rules to check them."
+            )),
+        }
+    }
+    /// Run `wake` whenever a rule ends by itself.
+    pub(super) fn listen(&mut self, wake: impl Fn() + Send + 'static) {
+        if self.alarm.wake.is_none() {
+            self.alarm.wake = Some(Arc::new(Mutex::new(Box::new(wake))));
+        }
+    }
+    /// What rules said as they stopped, once each.
+    pub(super) fn stopped(&self) -> Vec<String> {
+        std::mem::take(&mut *self.alarm.lines.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+    pub(super) fn cancel(&self) {
+        for w in &self.workers {
+            w.pause();
+        }
+    }
+    /// Stop every rule, and hand over the workers still finishing.
+    pub(super) fn end(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        self.cancel();
+        self.workers.iter_mut().filter_map(Watch::end).collect()
     }
 
     pub(super) fn start(
@@ -157,7 +248,14 @@ impl Rules {
         if self.entries.iter().any(|e| e.spec == spec) {
             return Err("This rule already exists. Open Folder rules to manage it.".into());
         }
-        let w = Watch::start(spec.input.clone(), spec.ext.clone(), export, &self.workers)?;
+        let alarm = self.alarm.clone();
+        let w = Watch::start(
+            spec.input.clone(),
+            spec.ext.clone(),
+            export,
+            &self.workers,
+            move |line| alarm.stopped(line),
+        )?;
         self.entries.push(Entry {
             spec,
             remembered: false,
@@ -173,11 +271,13 @@ impl Rules {
             return Err("Wait for the rule to finish pausing.".into());
         }
         let spec = &entry.spec;
+        let alarm = self.alarm.clone();
         let w = Watch::start(
             spec.input.clone(),
             spec.ext.clone(),
             spec.export(editor)?,
             &self.workers,
+            move |line| alarm.stopped(line),
         )?;
         entry.paused = false;
         entry.status = Some(w.status.clone());
@@ -199,14 +299,15 @@ impl Rules {
             .store
             .as_mut()
             .ok_or("Can't save folder rules on this PC.")?;
-        let saved = Saved {
+        let saved = Saving {
             version: 1,
             rules: self
                 .entries
                 .iter()
                 .enumerate()
                 .filter(|(j, e)| if *j == i { on } else { e.remembered })
-                .map(|(_, e)| e.spec.clone())
+                .map(|(_, e)| Row::Rule(&e.spec))
+                .chain(self.unread.iter().map(|u| Row::Unread(&u.raw)))
                 .collect(),
         };
         let text = toml::to_string_pretty(&saved).map_err(|e| e.to_string())?;
@@ -228,6 +329,8 @@ impl Rules {
         Ok(())
     }
 }
+
+const NOT_SAVED: &str = "Can't save rules on this PC. Session rules are still available.";
 
 // The timer updates status without changing the selected rule, scroll
 // position in the details, or the keyboard user's text selection.
@@ -266,6 +369,8 @@ impl<'a> FolderList<'a> {
                     spec.flow.name
                 )
             })
+            // After the rules, so a row's place is still its rule's.
+            .chain(rules.unread.iter().map(|u| u.label.clone()))
             .collect::<Vec<_>>();
         let selected =
             (msg(h, 611, LB_GETCURSEL, 0, 0).max(0) as usize).min(rows.len().saturating_sub(1));
@@ -315,13 +420,18 @@ impl<'a> FolderList<'a> {
         let (details, line) = if let Some(e) = entry {
             let s = &e.spec;
             let history = if s.history { "On" } else { "Off" };
-            let details = format!(
+            let mut details = format!(
                 "Watch   {}\r\nSave to   {}\r\n{}   ·   {}\r\nBatch history   {history}",
                 s.input.display(),
                 s.output.display(),
                 s.flow.name,
                 s.flow.summary()
             );
+            // The rule's own status stays in view below.
+            if rules.store.is_none() {
+                details.push_str("\r\n");
+                details.push_str(NOT_SAVED);
+            }
             let line = match current {
                 Some(_) if pausing => "Pausing…".to_string(),
                 Some(w) => w.message(),
@@ -335,6 +445,24 @@ impl<'a> FolderList<'a> {
                     .unwrap_or_default(),
             };
             (details, line)
+        } else if let Some(u) = selected
+            .checked_sub(rules.entries.len())
+            .and_then(|i| rules.unread.get(i))
+        {
+            let file = rules
+                .store
+                .as_ref()
+                .map_or(Path::new(""), |(path, _)| path.as_path());
+            (
+                format!(
+                    "{}\r\nThis rule is unchanged in {}",
+                    u.error.trim().replace('\n', "\r\n"),
+                    file.display()
+                ),
+                String::new(),
+            )
+        } else if rules.store.is_none() {
+            ("No folder rules.".into(), NOT_SAVED.into())
         } else {
             ("No folder rules.".into(), String::new())
         };
@@ -342,11 +470,6 @@ impl<'a> FolderList<'a> {
             set(h, 612, &details);
             self.details = details;
         }
-        let line = if rules.store.is_none() {
-            "Can't save rules on this PC. Session rules are still available.".into()
-        } else {
-            line
-        };
         if self.line != line {
             set(h, 616, &line);
             self.line = line;
@@ -539,5 +662,105 @@ mod tests {
         assert!(!reopened.entries[0].remembered);
         assert_eq!(fs::read(&path).unwrap(), b"foreign data");
         assert!(Rules::default().open(&kiln, path).is_err());
+    }
+
+    #[test]
+    fn an_invalid_saved_rule_is_kept_and_does_not_hide_the_others() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("rules.toml");
+        let kiln = Kiln::new();
+        let opts = Settings::default().options();
+        let spec = |name: &str| Spec {
+            input: d.path().join(name),
+            output: d.path().join("out"),
+            ext: "png".into(),
+            flow: Workflow::new(
+                name.into(),
+                vec![WorkflowStep::convert("jpg", &opts)],
+                false,
+            ),
+            tree: false,
+            history: false,
+        };
+        let (good, other, mut bad) = (spec("good"), spec("other"), spec("bad"));
+        bad.output.clone_from(&bad.input);
+        let mut newer = toml::Value::try_from(spec("newer")).unwrap();
+        let table = newer.as_table_mut().unwrap();
+        table.insert("schedule".into(), "nightly".into());
+        let text = toml::to_string_pretty(&Saving {
+            version: 1,
+            rules: vec![
+                Row::Rule(&bad),
+                Row::Rule(&good),
+                Row::Unread(&newer),
+                Row::Rule(&other),
+            ],
+        })
+        .unwrap();
+        fs::write(&path, &text).unwrap();
+        let mut rules = Rules::default();
+        rules.open(&kiln, path.clone()).unwrap();
+        let names =
+            |r: &Rules| -> Vec<_> { r.entries.iter().map(|e| e.spec.flow.name.clone()).collect() };
+        assert_eq!(names(&rules), ["good", "other"]);
+        assert_eq!(rules.unread.len(), 2);
+        assert!(rules.unread[0].label.ends_with("Rule 1   ·   bad"));
+        assert!(rules.unread[1].error.contains("schedule"));
+        assert!(rules.left_out().unwrap().contains("2 saved"));
+        // Reading alone never writes.
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let raw: Vec<_> = rules.unread.iter().map(|u| u.raw.clone()).collect();
+        rules.remember(1, false).unwrap();
+        let mut reopened = Rules::default();
+        reopened.open(&kiln, path).unwrap();
+        assert_eq!(names(&reopened), ["good"]);
+        let kept: Vec<_> = reopened.unread.iter().map(|u| u.raw.clone()).collect();
+        assert_eq!(kept, raw);
+    }
+
+    #[test]
+    fn a_rule_that_stops_by_itself_is_announced_once_and_a_paused_one_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let kiln = Arc::new(Kiln::new());
+        let mut rules = Rules::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        rules.listen(move || {
+            let _ = tx.send(());
+        });
+        let mut inputs = vec![];
+        for name in ["lost", "paused"] {
+            let input = d.path().join(name);
+            let output = d.path().join(format!("{name}-out"));
+            fs::create_dir(&input).unwrap();
+            fs::create_dir(&output).unwrap();
+            let mut opts = Settings::default().options();
+            opts.out_dir = Some(output);
+            let export = Export {
+                kiln: kiln.clone(),
+                book: Book::default(),
+                flow: Workflow::new(
+                    name.into(),
+                    vec![WorkflowStep::convert("jpg", &opts)],
+                    false,
+                ),
+                opts,
+                history: None,
+                meter: Meter::default(),
+                tree: false,
+            };
+            rules.start(input.clone(), "png".into(), export).unwrap();
+            inputs.push(input);
+        }
+        rules.pause(1);
+        fs::rename(&inputs[0], d.path().join("moved")).unwrap();
+        rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        let lines = rules.stopped();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("Stopped watching lost."), "{lines:?}");
+        assert!(rules.stopped().is_empty());
+        for worker in rules.end() {
+            worker.join().unwrap();
+        }
+        assert!(rx.try_recv().is_err());
     }
 }

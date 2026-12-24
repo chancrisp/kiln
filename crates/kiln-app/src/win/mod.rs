@@ -1084,6 +1084,10 @@ struct App {
     /// inspector's content (a test reads them).
     #[cfg(test)]
     drawn: (f32, bool),
+    /// The first frame at the current width. Windows can paint again
+    /// before the call that resizes the test window returns.
+    #[cfg(test)]
+    first_at_width: (f32, (f32, bool)),
     /// This run's notifications, by the id their `kiln:` link carries.
     notices: toast::Issued<NoticeAbout>,
     /// The notification last shown as a balloon, which a click on a
@@ -2121,6 +2125,7 @@ impl App {
         for path in paths {
             self.remove_row(path);
         }
+        self.remember_workflows();
         // The InfoBar at the top was about the files as they were.
         self.set_top_info(None);
         self.previews_rows_changed();
@@ -2205,6 +2210,7 @@ impl App {
         self.work.runner.cancel_all();
         self.inspector.cancel_all();
         self.work.jobs.clear();
+        self.remember_workflows();
         self.work.pending.clear();
         // A redo's old result not yet saved stays in the holding folder:
         // never removed, it is saved at the next start.
@@ -2350,7 +2356,7 @@ impl App {
     /// One event from the channel, to the handler its message had.
     fn on_event(&mut self, event: Event) {
         match event {
-            Event::Workflows(flows) => self.workflows = flows,
+            Event::Workflows(flows) => self.workflows_arrived(flows),
             Event::Job(news) => self.on_job_news(news),
             Event::Update(reply) => {
                 self.update = UpdateState::from_reply(&reply);
@@ -2508,10 +2514,14 @@ impl App {
             _ if stopped || !stops_jobs(&then) => vec![],
             _ => running_of(&self.files, &mask),
         };
-        let Some(prompt) = leave_prompt(running.len(), verb) else {
+        let rule_busy = matches!(then, Then::Close) && !stopped && self.workflow_state.rule_busy();
+        let Some(mut prompt) = leave_prompt(running.len() + usize::from(rule_busy), verb) else {
             self.proceed(then);
             return;
         };
+        if rule_busy {
+            prompt.title = "Closing Kiln stops pending conversions, including folder rules. Files already saved will stay in place.".into();
+        }
         self.ask(prompt, move |app, button| {
             app.leave_answered(button, (rows, then))
         });
@@ -2756,10 +2766,7 @@ impl App {
             };
             let mut stamps = vec![];
             let mut left = |dir: &Path, file: &Path, to: &Path| {
-                stamps.push(
-                    workflows::Stamp::read(to)
-                        .unwrap_or_else(|_| workflows::Stamp::unverified(to, 0)),
-                );
+                stamps.push(workflows::Stamp::placed(to));
                 notes.send(Note::Left {
                     dir: dir.to_path_buf(),
                     file: file.to_path_buf(),
@@ -2787,6 +2794,7 @@ impl App {
             self.exported(&folder, (results, vec![]), beside);
             return None;
         };
+        self.workflow_state.saving(id, &files);
         self.exports.insert(
             id,
             Export {
@@ -2897,7 +2905,9 @@ impl App {
         for stamp in ex.stamps {
             self.work.results.insert(stamp.path.clone(), stamp);
         }
+        self.workflow_saved(ex.id, &ex.results);
         let saved = self.exported(&ex.folder, (ex.results, ex.cancelled), export.beside);
+        self.remember_workflows();
         if let Some(feeds) = export.beside {
             self.save_done(feeds, ex.id);
         }
@@ -5147,6 +5157,7 @@ impl App {
         self.close_when_saved = false;
         self.leaving = None;
         self.work.runner.cancel_all();
+        self.workflow_state.cancel_rules();
         // A copy to another drive stops, and its held result stays whole.
         for x in self.exports.values() {
             x.cancel.cancel();
@@ -5174,7 +5185,8 @@ impl App {
     /// Whether quitting may ask or wait first: jobs running, or a delivery
     /// or a leave under way.
     fn quit_asks(&self) -> bool {
-        self.close_waits()
+        self.workflow_state.rule_busy()
+            || self.close_waits()
             || self.leaving.is_some()
             || self
                 .files
@@ -6227,6 +6239,10 @@ impl App {
         #[cfg(test)]
         {
             self.drawn = (view.shown, view.inspector.is_some());
+            let width = self.renderer.size_dips().0;
+            if width != self.first_at_width.0 {
+                self.first_at_width = (width, self.drawn);
+            }
         }
         if let Err(e) = self.renderer.draw(&view) {
             log(&format!("draw failed: {e}"));
@@ -7617,6 +7633,9 @@ fn run_window(mut files: Vec<PathBuf>, mut to: Option<String>, hidden: bool) -> 
         cancel.cancel();
         copies.push(t);
     }
+    // And the folder rules, so a file being saved is placed whole and its
+    // batch history says so.
+    copies.extend(app.workflow_state.end_rules());
     // Every save has been made: the settings are written, waiting up to
     // `SETTINGS_STOP`, before anything else goes. Waited too long
     // (`None`): the writer logged it and writes on.
@@ -8062,6 +8081,8 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
         no_common: RefCell::new(None),
         #[cfg(test)]
         drawn: (1.0, false),
+        #[cfg(test)]
+        first_at_width: (-1.0, (0.0, false)),
         undo: None,
         notices: toast::Issued::new(toast::seed()),
         balloon_notice: None,

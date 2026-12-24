@@ -342,7 +342,8 @@ impl App {
             self.notes.remove(p);
             self.set_waits_on(p, None);
         }
-        self.track_workflow(&action, &paths);
+        let sources = Self::workflow_sources(&action, &paths);
+        let mut tracked = vec![];
         let batch = self.work.next_batch;
         self.work.next_batch += 1;
         self.work.batches.insert(
@@ -383,7 +384,18 @@ impl App {
                     self.recent_steps.insert(p.clone(), step.clone());
                 }
             }
-            let id = self.work.runner.submit(kind, options);
+            let id = if let Some(sources) = &sources {
+                // Workflows run one job per input, in selection order.
+                let before = sources.before(tracked.len(), group[0].clone());
+                let id = self
+                    .work
+                    .runner
+                    .submit_with_start(kind, options, Some(before));
+                tracked.push((id, group[0].clone()));
+                id
+            } else {
+                self.work.runner.submit(kind, options)
+            };
             for p in &group {
                 if let Some(i) = self.files.index_of(p) {
                     start_row(&mut self.files.entries_mut()[i], &action, via == Via::Drop);
@@ -405,6 +417,7 @@ impl App {
                 },
             );
         }
+        self.track_workflow(&action, sources, tracked);
         self.say_working(self.working_status());
         self.sync_taskbar();
         self.animate();
@@ -509,6 +522,13 @@ impl App {
                         store_product: e.store_product,
                     },
                 };
+                // A removal cancels its job. Preserve failures already
+                // reported before the row was removed.
+                if matches!(job.action, Action::Workflow(_))
+                    && job.paths.iter().any(|p| self.files.index_of(p).is_some())
+                {
+                    self.workflow_ended(id, &state);
+                }
                 // Rows a failed redo gave their old result back: the row
                 // no longer says why, so the footer does.
                 let mut back_failed = vec![];
@@ -562,6 +582,9 @@ impl App {
                     Ok(outputs) => self.result_ready(&job, outputs, origin),
                     Err(_) => model::AutoSave::Hold,
                 };
+                if matches!(job.action, Action::Workflow(_)) {
+                    self.remember_workflows();
+                }
                 let mut drag_notice = None;
                 if let Some(b) = self.work.batches.get_mut(&job.batch) {
                     let failed = match &state {
@@ -744,9 +767,6 @@ impl App {
                 if !done {
                     return;
                 }
-                if self.work.jobs.is_empty() {
-                    self.remember_workflows();
-                }
                 if let Some(b) = self.work.waiting.remove(&batch) {
                     let saved = b.all_saved().then(|| b.saves.clone());
                     if let Some(notice) = b.drag_notice() {
@@ -891,7 +911,6 @@ impl App {
         if !self.work.jobs.is_empty() || !self.work.tally_pending.is_empty() {
             return;
         }
-        self.remember_workflows();
         let (ok, failed, cancelled, first) = std::mem::take(&mut self.work.tally);
         let saves = std::mem::take(&mut self.work.tally_saves);
         if ok + failed + cancelled == 0 {

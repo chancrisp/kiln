@@ -441,6 +441,15 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        if let Some(part) = crate::autostart::workflow_part(&to) {
+            let now = Instant::now();
+            match self.incoming.arrivals.workflow_files(part, paths, now) {
+                Ok(Some(all)) => self.convert_arrived("workflows".into(), all),
+                Ok(None) => self.arm_arrivals(now),
+                Err(message) => self.alert(message.into()),
+            }
+            return;
+        }
         let workflows = to == "workflows";
         if !workflows && self.kiln.registry().format(&to).is_none() {
             self.arrive(&paths);
@@ -567,7 +576,7 @@ impl App {
 
     /// Wake when the files arriving are due, with a little slack.
     pub(super) fn arm_arrivals(&self, now: Instant) {
-        if let Some(wait) = self.incoming.arrivals.wait(now) {
+        if let Some(wait) = self.incoming.arrivals.next_wake(now) {
             let ms = (wait + HINT_SLACK).as_millis().min(u32::MAX as u128) as u32;
             // SAFETY: a timer on this thread's own window.
             unsafe {
@@ -581,12 +590,16 @@ impl App {
     /// are. Until then it waits.
     pub(super) fn arrivals_due(&mut self) {
         let now = Instant::now();
+        if self.incoming.arrivals.expire_workflows(now) {
+            self.alert("Some files didn't arrive from Explorer. Select the files again.".into());
+        }
         // Nothing waits: taken, or acted on another way first.
         if self.incoming.arrivals.wait(now).is_none() {
             // SAFETY: a timer on this thread's own window.
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), ARRIVALS_TIMER);
             }
+            self.arm_arrivals(now);
             return;
         }
         let busy =
@@ -608,6 +621,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), ARRIVALS_TIMER);
         }
+        self.arm_arrivals(now);
         // The rows they made: each file, and the files of each folder.
         let rows: Vec<usize> = self
             .files

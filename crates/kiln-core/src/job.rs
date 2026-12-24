@@ -1039,6 +1039,16 @@ impl WorkDir {
     }
 
     pub(crate) fn create(root: &Path) -> Result<Self> {
+        Self::create_named(root, false)
+    }
+
+    // Keep the PID and stale-job grammar. Exclusive directory creation and
+    // retry still handle collisions, including a reused process ID.
+    pub(crate) fn compact(root: &Path) -> Result<Self> {
+        Self::create_named(root, true)
+    }
+
+    fn create_named(root: &Path, compact: bool) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(root).map_err(|e| Error::io(root, e))?;
         let nanos = SystemTime::now()
@@ -1047,7 +1057,12 @@ impl WorkDir {
             .unwrap_or(0);
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = root.join(format!("job-{}-{n}-{nanos:x}", std::process::id()));
+            let pid = std::process::id();
+            let dir = if compact {
+                root.join(format!("job-{pid}-0-{n:x}"))
+            } else {
+                root.join(format!("job-{pid}-{n}-{nanos:x}"))
+            };
             match fs::create_dir(&dir) {
                 Ok(()) => {
                     let lock = dir.join(LOCK_NAME);

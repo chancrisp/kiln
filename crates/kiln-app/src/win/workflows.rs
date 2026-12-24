@@ -15,17 +15,78 @@ pub(super) use skin::Scope as DialogTheme;
 
 use super::{system, App, Effect};
 pub(super) use activity::Stamp;
-use activity::{Book, Export, Record, Watch};
-use kiln_core::CancelToken;
+use activity::{Book, Export, Finished, Record, Watch};
+use kiln_core::{CancelToken, JobId};
 use std::rc::Rc;
 
 #[derive(Clone, Default)]
 pub(super) struct State {
     book: Book,
-
-    pending: Vec<(Arc<Workflow>, Vec<PathBuf>)>,
+    pending: Rc<RefCell<Vec<Pending>>>,
     rules: Rc<RefCell<rules::Rules>>,
 }
+/// An ordinary Run until its last file ends. Each outcome is taken from the
+/// job's own news: by then the row may hold a later job's.
+struct Pending {
+    flow: Arc<Workflow>,
+    sources: Sources,
+    files: Vec<Tracked>,
+}
+/// The inputs' identities as the batch started, read on a worker.
+type Slots = Arc<[std::sync::OnceLock<Stamp>]>;
+pub(super) struct Sources {
+    slots: Slots,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+impl Sources {
+    fn capture(slots: &Slots, index: usize, path: &Path) {
+        slots[index]
+            .get_or_init(|| Stamp::read(path).unwrap_or_else(|_| Stamp::unverified(path, 0)));
+    }
+    pub(super) fn before(&self, index: usize, path: PathBuf) -> Box<dyn FnOnce() + Send> {
+        let slots = self.slots.clone();
+        Box::new(move || Self::capture(&slots, index, &path))
+    }
+}
+struct Tracked {
+    job: JobId,
+    path: PathBuf,
+    dest: PathBuf,
+    outcome: Outcome,
+}
+enum Outcome {
+    Working,
+    /// Held results, each with where it was saved once it is.
+    Held(Vec<HeldFile>),
+    Ended(Result<Vec<Stamp>, String>),
+}
+struct HeldFile {
+    path: PathBuf,
+    export: Option<u64>,
+    saved: Option<Stamp>,
+}
+type Stamps = HashMap<PathBuf, Stamp>;
+fn stamp_of(stamps: &Stamps, path: &Path) -> Stamp {
+    stamps
+        .get(path)
+        .cloned()
+        .unwrap_or_else(|| Stamp::unverified(path, 0))
+}
+impl Outcome {
+    fn finished(self) -> Option<Result<Vec<Stamp>, String>> {
+        match self {
+            Outcome::Working => None,
+            // One that couldn't be saved is still held by its row.
+            Outcome::Held(files) => files
+                .into_iter()
+                .map(|file| file.saved)
+                .collect::<Option<Vec<_>>>()
+                .map(Ok),
+            Outcome::Ended(result) => Some(result),
+        }
+    }
+}
+
 enum Output {
     Results(Record),
     History(Vec<Record>),
@@ -35,8 +96,172 @@ struct Task {
     cancel: CancelToken,
     worker: std::thread::JoinHandle<Result<Output, String>>,
 }
+impl Task {
+    /// The dialog went with the window. Give the export a moment to stop.
+    fn stop(self) {
+        self.cancel.cancel();
+        let until = std::time::Instant::now() + super::COPIES_STOP;
+        while !self.worker.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
 const WATCH_STATUS: usize = 43;
 impl State {
+    fn job_ended(&self, id: JobId, state: &crate::model::JobState, stamps: &Stamps) {
+        use crate::model::JobState;
+        let mut pending = self.pending.borrow_mut();
+        let Some(file) = pending
+            .iter_mut()
+            .flat_map(|p| &mut p.files)
+            .find(|f| f.job == id)
+        else {
+            return;
+        };
+        file.outcome = match state {
+            JobState::Done {
+                outputs,
+                saved: None,
+                ..
+            } => Outcome::Held(
+                outputs
+                    .iter()
+                    .map(|p| HeldFile {
+                        path: p.clone(),
+                        export: None,
+                        saved: None,
+                    })
+                    .collect(),
+            ),
+            JobState::Done { outputs, .. } => {
+                Outcome::Ended(Ok(outputs.iter().map(|p| stamp_of(stamps, p)).collect()))
+            }
+            JobState::Failed { message, .. } => Outcome::Ended(Err(message.clone())),
+            JobState::Cancelled => Outcome::Ended(Err("Cancelled".into())),
+            _ => return,
+        };
+    }
+    /// Bind each held file to its delivery before its name can be reused.
+    pub(super) fn saving(&self, id: u64, paths: &[PathBuf]) {
+        let mut pending = self.pending.borrow_mut();
+        if pending.is_empty() {
+            return;
+        }
+        let mut paths: HashSet<_> = paths.iter().collect();
+        for file in pending.iter_mut().rev().flat_map(|p| &mut p.files) {
+            if let Outcome::Held(files) = &mut file.outcome {
+                for f in files {
+                    if f.saved.is_none() && f.export.is_none() && paths.remove(&f.path) {
+                        f.export = Some(id);
+                    }
+                }
+            }
+            if paths.is_empty() {
+                break;
+            }
+        }
+    }
+    fn saved(&self, id: u64, moved: &[(PathBuf, Option<PathBuf>)], stamps: &Stamps) {
+        let mut pending = self.pending.borrow_mut();
+        if pending.is_empty() {
+            return;
+        }
+        let moved: HashMap<_, _> = moved.iter().map(|(p, to)| (p, to)).collect();
+        for file in pending.iter_mut().flat_map(|p| &mut p.files) {
+            if let Outcome::Held(files) = &mut file.outcome {
+                for f in files.iter_mut().filter(|f| f.export == Some(id)) {
+                    f.export = None;
+                    if let Some(Some(to)) = moved.get(&f.path) {
+                        f.saved = Some(stamp_of(stamps, to));
+                    }
+                }
+            }
+        }
+    }
+    /// Put the batches with nothing left to run or save in the history.
+    fn settle(
+        &self,
+        running: impl Fn(JobId) -> bool,
+        holding: impl Fn(&Path, &Path) -> bool,
+        listed: impl Fn(&Path) -> bool,
+    ) {
+        let all = std::mem::take(&mut *self.pending.borrow_mut());
+        for batch in all {
+            let busy = batch.files.iter().any(|f| match &f.outcome {
+                Outcome::Working => running(f.job),
+                Outcome::Held(files) => files.iter().any(|h| {
+                    h.export.is_some() || (h.saved.is_none() && holding(&f.path, &h.path))
+                }),
+                Outcome::Ended(_) => false,
+            });
+            if busy {
+                self.pending.borrow_mut().push(batch);
+                continue;
+            }
+            let finished: Vec<_> = batch
+                .files
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, f)| {
+                    let mut result = f.outcome.finished()?;
+                    // A result listed since is a source now.
+                    if let Ok(stamps) = &mut result {
+                        stamps.retain(|s| !listed(&s.path));
+                        if stamps.is_empty() {
+                            return None;
+                        }
+                    }
+                    Some((index, f.path, f.dest, result))
+                })
+                .collect();
+            if finished.is_empty() {
+                continue;
+            }
+            // A queued cancellation can beat the initial read. Wait only
+            // for that original worker, never reopen the path at completion.
+            let Sources { slots, reader } = batch.sources;
+            let waiting = finished.iter().any(|(i, ..)| slots[*i].get().is_none());
+            let book = self.book.clone();
+            let record = move || {
+                let rows = finished
+                    .into_iter()
+                    .map(|(index, path, dest, result)| Finished {
+                        source: slots[index]
+                            .get()
+                            .filter(|s| s.path == path)
+                            .cloned()
+                            .unwrap_or_else(|| Stamp::unverified(&path, 0)),
+                        dest,
+                        result,
+                    })
+                    .collect();
+                book.remember(batch.flow, rows);
+            };
+            if let Some(reader) = reader.filter(|_| waiting) {
+                let _ = kiln_core::spawn_worker("Kiln workflow history", move || {
+                    let _ = reader.join();
+                    record();
+                });
+            } else {
+                record();
+            }
+        }
+    }
+    pub(super) fn rule_busy(&self) -> bool {
+        self.rules
+            .try_borrow()
+            .is_ok_and(|r| r.workers.iter().any(Watch::busy))
+    }
+
+    /// Stop the folder rules, without waiting.
+    pub(super) fn cancel_rules(&self) {
+        self.rules.borrow().cancel();
+    }
+    /// Stop the folder rules, for a quit to wait on.
+    pub(super) fn end_rules(&self) -> Vec<std::thread::JoinHandle<()>> {
+        self.rules.borrow_mut().end()
+    }
+
     #[cfg(test)]
     pub(super) fn latest_outputs(&self) -> Option<Vec<PathBuf>> {
         self.book.list().first().map(Record::outputs)
@@ -67,7 +292,12 @@ use kiln_core::{
     workflow::{library_dir, load_library, Workflow, WorkflowStep},
     Kiln, Tool,
 };
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use windows::{
     core::{HSTRING, PCWSTR},
     Win32::{
@@ -127,53 +357,113 @@ pub(super) struct Editor {
 
 impl App {
     pub(super) fn remember_workflows(&mut self) {
-        use crate::model::JobState;
-        let pending = std::mem::take(&mut self.workflow_state.pending);
-        for (flow, paths) in pending {
-            if paths
-                .iter()
-                .filter_map(|p| self.files.index_of(p))
-                .any(|i| self.row_saving(i))
-            {
-                self.workflow_state.pending.push((flow, paths));
-                continue;
+        self.workflow_state.settle(
+            |id| self.work.jobs.contains_key(&id),
+            |input, held| {
+                self.files
+                    .index_of(input)
+                    .and_then(|i| self.files.entries()[i].held())
+                    .is_some_and(|paths| paths.iter().any(|p| p == held))
+            },
+            |p| self.files.index_of(p).is_some(),
+        );
+    }
+    /// Identify a workflow's inputs as its batch starts, off this thread.
+    pub(super) fn workflow_sources(action: &Action, paths: &[PathBuf]) -> Option<Sources> {
+        if !matches!(action, Action::Workflow(_)) {
+            return None;
+        }
+        // Start identifying queued inputs immediately, including jobs that
+        // may be cancelled before running. A fast worker also calls capture
+        // before its conversion, so history can never adopt a later file.
+        let slots: Slots = (0..paths.len()).map(|_| Default::default()).collect();
+        let eager = slots.clone();
+        let paths = paths.to_vec();
+        let reader = kiln_core::spawn_worker("Kiln workflow inputs", move || {
+            for (index, path) in paths.iter().enumerate() {
+                if Arc::strong_count(&eager) == 1 {
+                    break;
+                }
+                Sources::capture(&eager, index, path);
             }
-            let finished = paths
-                .into_iter()
-                .filter_map(|p| {
-                    let i = self.files.index_of(&p)?;
-                    let e = &self.files.entries()[i];
-                    match &e.job {
-                        JobState::Done {
-                            action: Action::Workflow(f),
-                            ..
-                        } if f == &flow => {
-                            let saved = self.recyclable(i);
-                            if saved.is_empty() {
-                                return None;
-                            }
-                            let stamps = saved
-                                .iter()
-                                .filter_map(|path| self.work.results.get(path).cloned())
-                                .collect();
-                            Some((p, stamps, None))
-                        }
-                        JobState::Failed { message, .. } => {
-                            Some((p, vec![], Some(message.clone())))
-                        }
-                        JobState::Cancelled => Some((p, vec![], Some("Cancelled".into()))),
-                        _ => None,
-                    }
-                })
-                .collect();
-            self.workflow_state.book.remember(flow, finished);
+        })
+        .ok();
+        Some(Sources { slots, reader })
+    }
+    /// Follow the jobs of a workflow, one for each of its files, in order.
+    pub(super) fn track_workflow(
+        &mut self,
+        action: &Action,
+        sources: Option<Sources>,
+        jobs: Vec<(JobId, PathBuf)>,
+    ) {
+        let (Action::Workflow(flow), Some(sources)) = (action, sources) else {
+            return;
+        };
+        let chosen = self.prefs.settings.save_to.as_deref();
+        let files = jobs
+            .into_iter()
+            .map(|(job, path)| Tracked {
+                job,
+                dest: chosen
+                    .or(path.parent())
+                    .unwrap_or(Path::new("."))
+                    .to_owned(),
+                path,
+                outcome: Outcome::Working,
+            })
+            .collect();
+        self.workflow_state.pending.borrow_mut().push(Pending {
+            flow: flow.clone(),
+            sources,
+            files,
+        });
+    }
+    pub(super) fn workflow_ended(&self, id: JobId, state: &crate::model::JobState) {
+        self.workflow_state.job_ended(id, state, &self.work.results);
+    }
+    pub(super) fn workflow_saved(&self, id: u64, moved: &[(PathBuf, Option<PathBuf>)]) {
+        self.workflow_state.saved(id, moved, &self.work.results);
+    }
+
+    /// The saved workflows were read again, or a folder rule stopped.
+    pub(super) fn workflows_arrived(&mut self, flows: Catalog) {
+        if self.workflows != flows {
+            self.workflows = flows;
+            self.restock_workflows();
+        }
+        let stopped = self.workflow_state.rules.borrow().stopped();
+        for line in stopped {
+            self.alert(line.clone());
+            self.invalidate();
+            // The rules' own dialogs are owned by the window.
+            let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+            if !system::in_front(self.hwnd) && front != self.hwnd {
+                let words = super::toast::plain("Folder rule stopped", &line);
+                self.notify_about("Folder rule stopped", &line, words, Default::default());
+            }
         }
     }
-    pub(super) fn track_workflow(&mut self, action: &Action, paths: &[PathBuf]) {
-        if let Action::Workflow(flow) = action {
-            self.workflow_state
-                .pending
-                .push((flow.clone(), paths.to_vec()));
+    /// Give the wheels already open the workflows there are now.
+    fn restock_workflows(&mut self) {
+        use crate::wheel::WheelKind;
+        let open = self
+            .wheel
+            .as_ref()
+            .filter(|w| w.is_open() && w.kind() == WheelKind::Convert)
+            .map(|w| w.paths().to_vec());
+        if let Some(paths) = open {
+            let (items, flyout) = self.offering_for(WheelKind::Convert, &paths);
+            if let Some(w) = self.wheel.as_mut() {
+                w.restock(items, flyout);
+            }
+            self.invalidate();
+        }
+        if self.float.is_some() {
+            let available = self.available().clone();
+            if let Some(fw) = self.float.as_mut() {
+                fw.restock_workflows(&self.kiln, &available, &self.workflows);
+            }
         }
     }
 
@@ -192,6 +482,10 @@ impl App {
                 return;
             }
         };
+        let (kiln, wake) = (self.kiln.clone(), self.wake.clone());
+        self.workflow_state.rules.borrow_mut().listen(move || {
+            wake.send(super::channel::Event::Workflows(catalog(&kiln)));
+        });
         let editor = Box::new(Editor {
             prefill,
             library,
@@ -230,7 +524,9 @@ fn set(h: HWND, id: i32, s: &str) {
     let _ = unsafe { SetDlgItemTextW(h, id, &HSTRING::from(s)) };
 }
 fn get(h: HWND, id: i32) -> String {
-    let mut buf = [0u16; 256];
+    // Long filenames are common here. A short copy would never match.
+    let len = unsafe { GetDlgItem(Some(h), id).map_or(0, |w| GetWindowTextLengthW(w)) };
+    let mut buf = vec![0u16; len.max(0) as usize + 1];
     let n = unsafe { GetDlgItemTextW(h, id, &mut buf) } as usize;
     String::from_utf16_lossy(&buf[..n]).trim().to_owned()
 }
@@ -258,6 +554,11 @@ fn show(h: HWND, id: i32, visible: bool) {
 }
 
 impl Editor {
+    #[cfg(test)]
+    pub(super) fn input_paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
     pub(super) fn show(self: Box<Self>, owner: HWND, palette: super::FluentPalette) -> Choice {
         let _scope = skin::Scope::enter(palette);
         let state = RefCell::new(*self);
@@ -273,7 +574,11 @@ impl Editor {
         if result < 0 {
             return Choice::Error("Couldn't open Workflows.".into());
         }
-        state.into_inner().choice
+        let mut editor = state.into_inner();
+        if let Some(task) = editor.task.take() {
+            task.stop();
+        }
+        editor.choice
     }
     fn load(&mut self, h: HWND, name: Option<&str>) -> Result<(), String> {
         let (flows, warnings) = load_library(&self.kiln, &self.library)?;
@@ -298,7 +603,9 @@ impl Editor {
         let Some(path) = self.rule_file.clone() else {
             return Ok(());
         };
-        self.state.rules.borrow_mut().open(&self.kiln, path)
+        let mut rules = self.state.rules.borrow_mut();
+        rules.open(&self.kiln, path)?;
+        rules.left_out().map_or(Ok(()), Err)
     }
     fn manage(
         &mut self,
@@ -892,4 +1199,289 @@ unsafe extern "system" fn dialog(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> isize
         set(h, 110, &s);
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{JobState, Saved};
+    use std::time::{Duration, Instant};
+
+    const IMAGE: &[u8] = include_bytes!("../../../../tests/fixtures/photo.png");
+
+    struct Batch {
+        state: State,
+        paths: Vec<PathBuf>,
+        action: Action,
+    }
+    impl Batch {
+        /// One tracked job for each folder's `photo.png`, numbered in order.
+        fn new(root: &Path, folders: &[&str]) -> Self {
+            let paths: Vec<_> = folders
+                .iter()
+                .map(|name| {
+                    let dir = root.join(name);
+                    std::fs::create_dir(&dir).unwrap();
+                    let path = dir.join("photo.png");
+                    std::fs::write(&path, IMAGE).unwrap();
+                    path
+                })
+                .collect();
+            let step = WorkflowStep::convert("jpg", &Default::default());
+            let flow = Arc::new(Workflow::new("Copies".into(), vec![step], false));
+            let action = Action::Workflow(flow.clone());
+            let sources = App::workflow_sources(&action, &paths).unwrap();
+            for (i, path) in paths.iter().enumerate() {
+                sources.before(i, path.clone())();
+            }
+            let state = State::default();
+            state.pending.borrow_mut().push(Pending {
+                flow,
+                sources,
+                files: paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| Tracked {
+                        job: JobId(i as u64),
+                        path: path.clone(),
+                        dest: path.parent().unwrap().to_owned(),
+                        outcome: Outcome::Working,
+                    })
+                    .collect(),
+            });
+            Self {
+                state,
+                paths,
+                action,
+            }
+        }
+        fn done(&self, outputs: Vec<PathBuf>, saved: Option<PathBuf>) -> JobState {
+            JobState::Done {
+                action: self.action.clone(),
+                outputs,
+                saved: saved.map(Saved::Folder),
+            }
+        }
+        fn settle(&self, running: &[u64], saving: &HashSet<PathBuf>) {
+            self.state.settle(
+                |id| running.contains(&id.0),
+                |_, path| saving.contains(path),
+                |p| self.paths.iter().any(|x| x == p),
+            );
+        }
+        fn record(&self) -> Record {
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(r) = self.state.book.list().into_iter().next() {
+                    return r;
+                }
+                assert!(Instant::now() < until, "the batch wasn't recorded");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    fn result(path: &Path) -> (PathBuf, Stamps) {
+        std::fs::write(path, b"result").unwrap();
+        let stamp = Stamp::read(path).unwrap();
+        (path.to_owned(), HashMap::from([(path.to_owned(), stamp)]))
+    }
+
+    #[test]
+    fn a_retry_after_a_mixed_run_saves_beside_each_input() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a", "b"]);
+        let (a_out, stamps) = result(&d.path().join("a/photo.jpg"));
+        let done = b.done(vec![a_out.clone()], Some(d.path().join("a")));
+        b.state.job_ended(JobId(0), &done, &stamps);
+        b.state.job_ended(JobId(1), &JobState::Cancelled, &stamps);
+        b.settle(&[], &HashSet::new());
+        let record = b.record();
+        assert_eq!(record.outputs(), [a_out]);
+        assert_eq!(record.retry(), b.paths[1..]);
+        assert_eq!(record.folders(true), [d.path().join("b")]);
+        let export = Export {
+            kiln: Arc::new(Kiln::new()),
+            book: b.state.book.clone(),
+            flow: record.flow.clone().unwrap(),
+            opts: kiln_core::Options {
+                out_dir: Some(record.dir.clone()),
+                ..Default::default()
+            },
+            tree: true,
+            history: None,
+            meter: Meter::default(),
+        };
+        let after = export.retry(&record, &CancelToken::new()).unwrap();
+        assert!(after.retry().is_empty());
+        assert!(d.path().join("b/photo.jpg").is_file());
+        assert_eq!(std::fs::read_dir(d.path().join("a")).unwrap().count(), 2);
+        assert_eq!(b.state.book.list().len(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_queued_job_waits_for_its_original_reader_off_the_ui_thread() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a"]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slots: Slots = Arc::new([Default::default()]);
+        let eager = slots.clone();
+        let path = b.paths[0].clone();
+        let reader = std::thread::spawn(move || {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Sources::capture(&eager, 0, &path);
+        });
+        b.state.pending.borrow_mut()[0].sources = Sources {
+            slots,
+            reader: Some(reader),
+        };
+        b.state
+            .job_ended(JobId(0), &JobState::Cancelled, &Stamps::new());
+        b.settle(&[], &HashSet::new());
+        assert!(b.state.book.list().is_empty());
+        tx.send(()).unwrap();
+        assert_eq!(b.record().retry(), b.paths);
+    }
+
+    #[test]
+    fn a_reused_held_filename_belongs_to_its_own_export() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a"]);
+        let second = Batch::new(d.path(), &["b"]);
+        let held = d.path().join("held.jpg");
+        let done = b.done(vec![held.clone()], None);
+        b.state.job_ended(JobId(0), &done, &Stamps::new());
+        b.state.saving(10, std::slice::from_ref(&held));
+        let mut next = second.state.pending.borrow_mut().pop().unwrap();
+        next.files[0].job = JobId(1);
+        b.state.pending.borrow_mut().push(next);
+        b.state.job_ended(JobId(1), &done, &Stamps::new());
+        b.state.saving(11, std::slice::from_ref(&held));
+        for (id, folder) in [(10, "a"), (11, "b")] {
+            let (path, stamps) = result(&d.path().join(folder).join("photo.jpg"));
+            b.state
+                .saved(id, &[(held.clone(), Some(path.clone()))], &stamps);
+            b.settle(&[99], &HashSet::new());
+            assert_eq!(b.record().outputs(), [path]);
+            assert_eq!(b.record().dir, d.path().join(folder));
+        }
+        assert_eq!(b.state.book.list().len(), 2);
+    }
+
+    #[test]
+    fn clearing_an_unfinished_batch_keeps_its_completed_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a", "b", "c"]);
+        let (path, stamps) = result(&d.path().join("a/photo.jpg"));
+        b.state.job_ended(
+            JobId(0),
+            &b.done(vec![path.clone()], Some(d.path().join("a"))),
+            &stamps,
+        );
+        b.state.job_ended(JobId(1), &JobState::Cancelled, &stamps);
+        b.settle(&[2], &HashSet::new());
+        assert!(b.state.book.list().is_empty());
+        b.state.settle(|_| false, |_, _| false, |_| false);
+        assert_eq!(b.record().outputs(), [path]);
+        assert_eq!(b.record().retry(), b.paths[1..2]);
+        assert!(b.state.pending.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_fast_job_captures_its_source_before_a_late_reader() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("photo.png");
+        std::fs::write(&path, IMAGE).unwrap();
+        let sources = Sources {
+            slots: Arc::new([Default::default()]),
+            reader: None,
+        };
+        sources.before(0, path.clone())();
+        std::fs::rename(&path, d.path().join("first.png")).unwrap();
+        std::fs::write(&path, IMAGE).unwrap();
+        Sources::capture(&sources.slots, 0, &path);
+        assert!(!sources.slots[0].get().unwrap().matches());
+    }
+
+    #[test]
+    fn an_input_replaced_before_the_batch_ends_is_not_retried() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a", "b"]);
+        let none = Stamps::new();
+        b.state.job_ended(JobId(0), &JobState::Cancelled, &none);
+        std::fs::rename(&b.paths[0], d.path().join("original.png")).unwrap();
+        std::fs::write(&b.paths[0], IMAGE).unwrap();
+        b.state.job_ended(JobId(1), &JobState::Cancelled, &none);
+        b.settle(&[], &HashSet::new());
+        assert_eq!(b.record().retry(), b.paths[1..]);
+    }
+
+    #[test]
+    fn a_later_job_on_a_row_does_not_change_the_earlier_batch() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a", "b"]);
+        let held = d.path().join("held.jpg");
+        b.state
+            .job_ended(JobId(0), &b.done(vec![held.clone()], None), &Stamps::new());
+        let saving = HashSet::from([held.clone()]);
+        b.settle(&[], &saving);
+        assert_eq!(b.state.pending.borrow().len(), 1, "a save is under way");
+        let (saved, stamps) = result(&d.path().join("a/photo.jpg"));
+        b.state.saving(4, std::slice::from_ref(&held));
+        b.state.saved(4, &[(held, Some(saved.clone()))], &stamps);
+        // The first row runs again, and fails, while the second still works.
+        let later = JobState::Cancelled;
+        b.state.job_ended(JobId(7), &later, &stamps);
+        b.settle(&[1], &HashSet::new());
+        assert_eq!(b.state.pending.borrow().len(), 1, "a job is running");
+        b.state.job_ended(JobId(1), &later, &stamps);
+        b.settle(&[], &HashSet::new());
+        let record = b.record();
+        assert_eq!(record.outputs(), [saved]);
+        assert_eq!(record.retry(), b.paths[1..]);
+    }
+
+    #[test]
+    fn a_saved_result_without_an_identity_is_kept_and_never_retried() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Batch::new(d.path(), &["a"]);
+        let (saved, _) = result(&d.path().join("a/photo.jpg"));
+        let done = b.done(vec![saved.clone()], Some(d.path().join("a")));
+        b.state.job_ended(JobId(0), &done, &Stamps::new());
+        b.settle(&[], &HashSet::new());
+        let record = b.record();
+        assert_eq!(record.rows[0].outputs[0].path, saved);
+        assert!(record.has_unverified());
+        assert!(record.retry().is_empty() && record.outputs().is_empty());
+    }
+
+    #[test]
+    fn long_progress_text_reads_back_whole() {
+        use windows::core::w;
+        let long = format!("50%   ·   1 of 2 processed   ·   {}.png", "n".repeat(400));
+        unsafe {
+            // Neither window is ever shown.
+            let make = |parent, style, id: usize| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!(""),
+                    style,
+                    0,
+                    0,
+                    10,
+                    10,
+                    parent,
+                    (id != 0).then_some(HMENU(id as *mut _)),
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let parent = make(None, WS_POPUP, 0);
+            let _child = make(Some(parent), WS_CHILD, 110);
+            set(parent, 110, &long);
+            assert_eq!(get(parent, 110), long);
+            DestroyWindow(parent).unwrap();
+        }
+    }
 }

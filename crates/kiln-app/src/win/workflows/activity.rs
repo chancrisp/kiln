@@ -2,12 +2,13 @@
 //! per session unless the user explicitly asks to journal a batch.
 use kiln_core::{workflow::Workflow, CancelToken, Kiln, Options};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -45,8 +46,20 @@ impl Stamp {
             id: None,
         }
     }
+    /// The identity of a file Kiln has just placed. It exists whatever this
+    /// read says, so a failure keeps it on record without authorizing
+    /// anything.
+    pub fn placed(path: &Path) -> Self {
+        Self::read(path)
+            .unwrap_or_else(|_| Self::unverified(path, fs::metadata(path).map_or(0, |m| m.len())))
+    }
+    pub fn verified(&self) -> bool {
+        self.id.is_some()
+    }
     pub fn read(path: &Path) -> Result<Self, String> {
         use std::os::windows::fs::OpenOptionsExt;
+        #[cfg(test)]
+        tests::injected_fault(path)?;
         // Read identity and metadata from one handle. Don't follow a link
         // or recall an offline file just to inspect a history entry.
         let file = fs::OpenOptions::new()
@@ -73,6 +86,21 @@ impl Stamp {
         self.id.is_some() && Self::read(&self.path).is_ok_and(|s| s == *self)
     }
 }
+const CHANGED: &str = "The input changed. Choose it again.";
+
+/// Hold `stamp`'s file open against writers, renames and removal, if it is
+/// still the same file and nothing is writing it.
+fn settled(stamp: &Stamp) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .custom_flags(0x0020_0000 | 0x0010_0000)
+        .open(&stamp.path)
+        .ok()?;
+    stamp.matches().then_some(file)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Plan {
     flow: Workflow,
@@ -89,6 +117,23 @@ pub(super) struct Entry {
     // loaded from disk. Only this process may mark a row live.
     #[serde(skip)]
     live: bool,
+    // An ordinary Run saves beside each input. Never journaled: a saved
+    // batch has one destination.
+    #[serde(skip)]
+    dest: Option<PathBuf>,
+}
+
+impl Entry {
+    pub fn live(&self) -> bool {
+        self.live
+    }
+}
+
+/// How one file of an ordinary Run ended, as its own job reported it.
+pub(super) struct Finished {
+    pub source: Stamp,
+    pub dest: PathBuf,
+    pub result: Result<Vec<Stamp>, String>,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Record {
@@ -108,6 +153,27 @@ impl Record {
             .filter(|row| row.error.is_some() && row.source.matches())
             .map(|r| r.source.path.clone())
             .collect()
+    }
+    /// Every folder this batch saves to, or only those a retry would use.
+    pub fn folders(&self, retry: bool) -> Vec<&Path> {
+        let mut dirs: Vec<&Path> = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for row in &self.rows {
+            if retry && (row.error.is_none() || !row.source.matches()) {
+                continue;
+            }
+            let dir = row.dest.as_deref().unwrap_or(&self.dir);
+            if seen.insert(dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs
+    }
+    /// Results from this session that Kiln saved but couldn't identify.
+    pub fn has_unverified(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|row| row.live && row.outputs.iter().any(|s| !s.verified()))
     }
     pub fn is_from_history(&self) -> bool {
         self.rows.iter().all(|row| !row.live)
@@ -163,45 +229,53 @@ impl Book {
             .cloned()
             .collect()
     }
-    pub fn remember(
-        &self,
-        flow: Arc<Workflow>,
-        finished: Vec<(PathBuf, Vec<Stamp>, Option<String>)>,
-    ) {
+    /// Wait for the shared export queue. Cancelling ends the wait.
+    fn permit(&self, cancel: &CancelToken) -> Result<MutexGuard<'_, ()>, String> {
+        loop {
+            if cancel.is_cancelled() {
+                return Err("Cancelled.".into());
+            }
+            match self.gate.try_lock() {
+                Ok(permit) => return Ok(permit),
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err("Restart Kiln to save again.".into());
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+    /// Both identities were captured by workers. Reopening either file
+    /// here would authorize edits made during later jobs.
+    pub fn remember(&self, flow: Arc<Workflow>, finished: Vec<Finished>) {
         if finished.is_empty() {
             return;
         }
-        let book = self.clone();
-        // The save workers supplied the original output stamps. Reopening
-        // the outputs here would authorize edits made during later jobs.
-        let _ = kiln_core::spawn_worker("Kiln workflow history", move || {
-            let rows: Vec<_> = finished
-                .into_iter()
-                .map(|(p, outputs, error)| Entry {
-                    source: Stamp::read(&p).unwrap_or_else(|_| Stamp::unverified(&p, 0)),
+        let rows: Vec<_> = finished
+            .into_iter()
+            .map(|f| {
+                let (outputs, error) = match f.result {
+                    Ok(outputs) => (outputs, None),
+                    Err(e) => (vec![], Some(e)),
+                };
+                Entry {
+                    source: f.source,
                     outputs,
                     error,
                     live: true,
-                })
-                .collect();
-            let dir = rows
-                .iter()
-                .flat_map(|r| r.outputs.iter())
-                .next()
-                .and_then(|s| s.path.parent())
-                .or_else(|| rows[0].source.path.parent())
-                .unwrap_or_else(|| Path::new("."))
-                .to_owned();
-            book.add(Record {
-                name: flow.name.clone(),
-                rows,
-                dir,
-                flow: Some((*flow).clone()),
-                fit_limit: None,
-                tree: false,
-                journal: None,
-                identity: Arc::new(()),
-            });
+                    dest: Some(f.dest),
+                }
+            })
+            .collect();
+        let dir = rows[0].dest.clone().unwrap_or_default();
+        self.add(Record {
+            name: flow.name.clone(),
+            rows,
+            dir,
+            flow: Some((*flow).clone()),
+            fit_limit: None,
+            tree: false,
+            journal: None,
+            identity: Arc::new(()),
         });
     }
     fn add(&self, r: Record) {
@@ -230,6 +304,7 @@ impl Book {
                     source,
                     outputs: vec![],
                     live: true,
+                    dest: None,
                     error: Some("Not saved".into()),
                 })
                 .collect(),
@@ -251,10 +326,7 @@ impl Book {
         meter: &super::meter::Meter,
         cancel: &CancelToken,
     ) -> Result<Record, String> {
-        let _permit = self
-            .gate
-            .lock()
-            .map_err(|_| "Restart Kiln to save again.")?;
+        let _permit = self.permit(cancel)?;
         let mut remaining = record.fit_limit.ok_or("Choose a size limit.")?;
         let mut indices = Vec::new();
         let mut paths = Vec::new();
@@ -292,8 +364,7 @@ impl Book {
                     let row = &mut record.rows[indices[delivered]];
                     // Placement succeeded even if the file was immediately
                     // moved or locked. Never retry it or trust a later read.
-                    row.outputs =
-                        vec![Stamp::read(path).unwrap_or_else(|_| Stamp::unverified(path, 0))];
+                    row.outputs = vec![Stamp::placed(path)];
                     row.error = None;
                     delivered += 1;
                 }
@@ -328,12 +399,7 @@ fn write_new(path: &Path, value: &impl Serialize) -> Result<(), String> {
     if text.len() > 4_194_304 {
         return Err("Too many files to save in one history entry.".into());
     }
-    fs::File::create_new(path)
-        .and_then(|mut f| {
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        })
-        .map_err(|e| e.to_string())
+    kiln_core::workflow::save_new_record(path, &text).map_err(|e| e.to_string())
 }
 fn read<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
     let m = p.symlink_metadata().ok()?;
@@ -408,6 +474,7 @@ pub(super) fn past(root: &Path, kiln: &Kiln, cancel: &CancelToken) -> Vec<Record
                             outputs: vec![],
                             error: Some("Interrupted".into()),
                             live: false,
+                            dest: None,
                         })
                 })
                 .collect();
@@ -472,21 +539,56 @@ pub(super) struct Export {
 }
 impl Export {
     pub fn run(&self, paths: &[PathBuf], cancel: &CancelToken) -> Result<Record, String> {
-        self.run_in(paths, None, cancel)
+        // Identify the files before waiting for other exports.
+        let sources = stamps(paths)?;
+        let _permit = self.book.permit(cancel)?;
+        self.process(sources, None, None, cancel)
     }
     pub fn retry(&self, record: &Record, cancel: &CancelToken) -> Result<Record, String> {
-        let original: Vec<_> = record
-            .rows
-            .iter()
-            .map(|row| row.source.path.clone())
-            .collect();
-        self.run_in(&original, Some(record), cancel)
+        let _permit = self.book.permit(cancel)?;
+        let sources = record.rows.iter().map(|row| row.source.clone()).collect();
+        self.process(sources, Some(record), None, cancel)
+    }
+    /// Convert a folder rule's arrivals, as identified when they settled.
+    /// Any that changed, went or are being written again are named in
+    /// `refused` instead, and don't hold back the others. `None` means none
+    /// were left.
+    fn take(
+        &self,
+        mut ready: Vec<Stamp>,
+        refused: &mut Vec<PathBuf>,
+        cancel: &CancelToken,
+    ) -> Result<Option<Record>, String> {
+        let _permit = self.book.permit(cancel)?;
+        // Keep each accepted handle from admission through its conversion.
+        // A rejected file never enters the journal, so a later automatic
+        // retry cannot compete with an earlier manual retry.
+        let mut held = std::collections::VecDeque::new();
+        ready.retain(|s| {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            if let Some(file) = settled(s) {
+                held.push_back(file);
+                true
+            } else {
+                refused.push(s.path.clone());
+                false
+            }
+        });
+        if cancel.is_cancelled() {
+            return Err("Cancelled.".into());
+        }
+        if ready.is_empty() {
+            return Ok(None);
+        }
+        self.process(ready, None, Some(held), cancel).map(Some)
     }
 
-    fn begin(&self, paths: &[PathBuf], dest: &Path) -> Result<Record, String> {
+    fn begin(&self, sources: Vec<Stamp>, dest: &Path) -> Result<Record, String> {
         let plan = Plan {
             flow: self.flow.clone(),
-            sources: stamps(paths)?,
+            sources,
             dest: dest.to_owned(),
             tree: self.tree,
         };
@@ -494,14 +596,17 @@ impl Export {
             if !local_path(&plan.dest) || !plan.sources.iter().all(|s| local_path(&s.path)) {
                 return Err("Choose local files and a local folder to save batch history.".into());
             }
-            let dir = root.join(format!(
-                "{}-{}",
-                nanos(SystemTime::now()),
-                std::process::id()
-            ));
-            fs::create_dir_all(root)
-                .and_then(|_| fs::create_dir(&dir))
-                .map_err(|e| e.to_string())?;
+            fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            // Independent rules can start in the same system clock tick.
+            let mut stamp = nanos(SystemTime::now());
+            let dir = loop {
+                let path = root.join(format!("{stamp}-{}", std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => break path,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => stamp += 1,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
             write_new(&dir.join("plan.toml"), &plan)?;
             Some(dir)
         } else {
@@ -517,6 +622,7 @@ impl Export {
                     outputs: vec![],
                     error: Some("Interrupted".into()),
                     live: true,
+                    dest: None,
                 })
                 .collect(),
             dir: plan.dest,
@@ -528,31 +634,28 @@ impl Export {
         })
     }
 
-    fn run_in(
+    /// Only folder rules supply read handles, in admission order.
+    fn process(
         &self,
-        original: &[PathBuf],
+        original: Vec<Stamp>,
         retry_of: Option<&Record>,
+        mut held: Option<std::collections::VecDeque<fs::File>>,
         cancel: &CancelToken,
     ) -> Result<Record, String> {
-        let _permit = self
-            .book
-            .gate
-            .lock()
-            .map_err(|_| "Restart Kiln to save again.")?;
-        if cancel.is_cancelled() {
-            return Err("Cancelled.".into());
-        }
         self.meter.clear();
         let dest = self
             .opts
             .out_dir
             .clone()
             .ok_or("Choose an output folder.")?;
-        if !dest.is_dir() {
+        // An ordinary Run's rows each check their own folder.
+        let own_folders = retry_of.is_some_and(|r| r.rows.iter().all(|row| row.dest.is_some()));
+        if !own_folders && !dest.is_dir() {
             return Err("Choose an existing output folder.".into());
         }
         let base = if retry_of.map_or(self.tree, |r| r.tree) {
-            Some(common(original).ok_or("Choose files on one drive.")?)
+            let paths: Vec<_> = original.iter().map(|s| s.path.clone()).collect();
+            Some(common(&paths).ok_or("Choose files on one drive.")?)
         } else {
             None
         };
@@ -580,17 +683,28 @@ impl Export {
         }
         let mut history_error = None;
         for (done, i) in indices.into_iter().enumerate() {
+            // Rows not reached stay unfinished. A journal reads a missing
+            // entry as interrupted, so there is nothing to write for them.
+            if cancel.is_cancelled() {
+                break;
+            }
             let row = &mut batch.rows[i];
             let source = &row.source;
             self.meter.report(&source.path, done, total, 0.);
-            let attempt = || -> Result<Vec<Stamp>, String> {
-                if cancel.is_cancelled() {
-                    return Err("Interrupted".into());
-                }
+            let mut attempt = || -> Result<Vec<Stamp>, String> {
+                // Release this file as soon as it finishes. Later arrivals
+                // remain protected until their own turn.
+                let _guard = held.as_mut().and_then(|files| files.pop_front());
                 if !source.matches() {
-                    return Err("The input changed. Choose it again.".into());
+                    return Err(CHANGED.into());
                 }
                 let mut opts = self.opts.clone();
+                if let Some(dir) = &row.dest {
+                    if !dir.is_dir() {
+                        return Err(format!("Can't find the folder {}.", dir.display()));
+                    }
+                    opts.out_dir = Some(dir.clone());
+                }
                 if let Some(root) = &base {
                     let rel = source
                         .path
@@ -614,10 +728,13 @@ impl Export {
                         cancel,
                     )
                     .map_err(|e| e.to_string())?;
-                stamps(&paths)
+                // The files are saved. Failing to identify one must never
+                // offer the input for another copy.
+                Ok(paths.iter().map(|p| Stamp::placed(p)).collect())
             };
             let (outputs, error) = match attempt() {
                 Ok(v) => (v, None),
+                Err(_) if cancel.is_cancelled() => break,
                 Err(e) => (vec![], Some(e)),
             };
             if !cancel.is_cancelled() {
@@ -658,6 +775,7 @@ impl Export {
 }
 
 pub(super) struct Watch {
+    busy: Arc<AtomicBool>,
     meter: super::meter::Meter,
     input: String,
     output: String,
@@ -706,8 +824,9 @@ impl Arrivals {
             previous: existing,
         }
     }
-    fn update(&mut self, next: Scan) -> Vec<PathBuf> {
-        use std::os::windows::fs::OpenOptionsExt;
+    /// The files that are new, whole and closed. Each is offered again until
+    /// `accept` says it was taken.
+    fn update(&mut self, next: Scan) -> Vec<Stamp> {
         self.handled.retain(|p, _| next.contains_key(p));
         let mut ready = vec![];
         for (p, stamp) in &next {
@@ -726,22 +845,24 @@ impl Arrivals {
                 continue;
             }
             // Only accept the file we saw twice, after writers let go.
-            let Ok(file) = fs::OpenOptions::new()
-                .read(true)
-                .share_mode(1)
-                .custom_flags(0x0030_0000)
-                .open(p)
-            else {
-                continue;
-            };
-            if s.matches() {
-                self.handled.insert(p.clone(), s.id.clone());
-                ready.push(p.clone());
+            if settled(s).is_some() {
+                ready.push(s.clone());
             }
-            drop(file);
         }
         self.previous = next;
         ready
+    }
+    /// `ready` went to the export, which turned `refused` away. Those must
+    /// be seen unchanged twice again, as any new file.
+    fn accept(&mut self, ready: Vec<Stamp>, refused: &[PathBuf]) {
+        let refused: std::collections::HashSet<_> = refused.iter().collect();
+        for s in ready {
+            if refused.contains(&s.path) {
+                self.previous.remove(&s.path);
+            } else {
+                self.handled.insert(s.path, s.id);
+            }
+        }
     }
 }
 fn canonical(p: &Path) -> Result<String, String> {
@@ -753,11 +874,21 @@ fn canonical(p: &Path) -> Result<String, String> {
     Ok(key)
 }
 impl Watch {
+    pub(super) fn busy(&self) -> bool {
+        self.running() && self.busy.load(Ordering::Relaxed)
+    }
+
     pub(super) fn pause(&self) {
         self.cancel.cancel();
         if let Some(t) = self.thread.as_ref() {
             t.thread().unpark();
         }
+    }
+
+    /// Stop, and hand over the worker so a quit can wait for it.
+    pub(super) fn end(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.pause();
+        self.thread.take()
     }
 
     pub(super) fn message(&self) -> String {
@@ -801,11 +932,13 @@ impl Watch {
             n => format!("{n} active rules. {line}"),
         })
     }
+    /// `stopped` is told why, on the worker, if the rule ends by itself.
     pub fn start(
         path: PathBuf,
         ext: String,
         export: Export,
         existing: &[Watch],
+        stopped: impl FnOnce(String) + Send + 'static,
     ) -> Result<Self, String> {
         let dest = export
             .opts
@@ -854,8 +987,11 @@ impl Watch {
         let status = Arc::new(Mutex::new(watching.clone()));
         let line = status.clone();
         let meter = export.meter.clone();
+        let busy = Arc::new(AtomicBool::new(false));
+        let processing = busy.clone();
         let thread = kiln_core::spawn_worker("Kiln folder rule", move || {
             let mut interrupted = false;
+            let mut failure = None;
             while !stop.is_cancelled() {
                 std::thread::park_timeout(Duration::from_secs(3));
                 if stop.is_cancelled() {
@@ -885,23 +1021,34 @@ impl Watch {
                     if ready.is_empty() {
                         return Ok(None);
                     }
-                    let result = export.run(&ready, &stop).map(Some);
+                    let mut refused = vec![];
+                    processing.store(true, Ordering::Relaxed);
+                    let result = export.take(ready.clone(), &mut refused, &stop);
+                    processing.store(false, Ordering::Relaxed);
+                    seen.accept(ready, &refused);
                     export.meter.clear();
                     result
                 };
                 match check() {
                     Ok(None) => {}
                     Ok(Some(record)) => *line.lock().unwrap() = record.label(),
+                    // Paused, not failed.
+                    Err(_) if stop.is_cancelled() => break,
                     Err(e) => {
-                        *line.lock().unwrap() = format!("Stopped watching {name}. {e}");
+                        failure = Some(format!("Stopped watching {name}. {e}"));
                         break;
                     }
                 }
+            }
+            if let Some(message) = failure {
+                line.lock().unwrap().clone_from(&message);
+                stopped(message);
             }
         })
         .map_err(|e| e.to_string())?;
         Ok(Self {
             meter,
+            busy,
             input: keys.0,
             output: keys.1,
             ext: keys.2,

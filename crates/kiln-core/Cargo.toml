@@ -13,6 +13,7 @@ rust-version.workspace = true
 test-hooks = []
 
 [dependencies]
+tempfile.workspace = true
 image.workspace = true
 kiln-doc.workspace = true
 kiln-media.workspace = true
@@ -57,7 +58,6 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
-tempfile.workspace = true
 # The hostile-document tests write archives entry by entry, as kiln-doc does.
 zip = { version = "5.1", default-features = false, features = ["deflate"] }
 # A real Display P3 profile for the colour-profile tests; already locked

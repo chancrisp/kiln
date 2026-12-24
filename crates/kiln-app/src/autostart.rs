@@ -35,9 +35,35 @@ pub const TO: &str = "--to=";
 /// lower case, or `None` where it isn't one: empty, too long, or with
 /// anything but letters and digits. A leading dot is let go.
 pub fn target_ext(value: &str) -> Option<String> {
+    if workflow_part(value).is_some() {
+        return Some(value.to_owned());
+    }
     let ext = value.strip_prefix('.').unwrap_or(value);
     let ok = !ext.is_empty() && ext.len() <= 12 && ext.bytes().all(|b| b.is_ascii_alphanumeric());
     ok.then(|| ext.to_ascii_lowercase())
+}
+
+/// Only the shell's numbered workflow launches may exceed the normal
+/// extension limit. Validate both command-line and forwarded targets.
+pub(crate) fn workflow_part(value: &str) -> Option<(u128, usize, usize)> {
+    let tail = value.strip_prefix("workflows-")?;
+    let (key, rest) = tail.split_once('-')?;
+    let (index, count) = rest.split_once('-')?;
+    if key.len() != 32
+        || !key.bytes().all(|b| b.is_ascii_hexdigit())
+        || index.len() > 5
+        || count.len() > 5
+        || !index
+            .bytes()
+            .chain(count.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let key = u128::from_str_radix(key, 16).ok()?;
+    let index = index.parse().ok()?;
+    let count = count.parse().ok()?;
+    (index < count && (2..=65535).contains(&count)).then_some((key, index, count))
 }
 
 /// The value's name under the Run key.

@@ -46,18 +46,39 @@ impl Meter {
         }
     }
     pub fn fit(&self, path: &Path, saved: usize, total: usize, fraction: f32) {
+        if total == 0 {
+            return;
+        }
+        let fraction = if fraction.is_finite() {
+            fraction.clamp(0., 1.)
+        } else {
+            0.
+        };
         let percent = ((fraction * 100.) as usize).min(if saved < total { 99 } else { 100 });
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Reading {
             file: path.file_name().unwrap_or(path.as_os_str()).to_owned(),
             done: saved,
             total,
             percent,
-            action: "saved",
+            action: if saved == 0 && fraction < 0.9 {
+                "preparing"
+            } else {
+                "saved"
+            },
         });
     }
     pub fn line(&self) -> Option<String> {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let r = state.as_ref()?;
+        if r.action == "preparing" {
+            return Some(format!(
+                "{}%   ·   Preparing {} {}   ·   {}",
+                r.percent,
+                r.total,
+                if r.total == 1 { "file" } else { "files" },
+                r.file.to_string_lossy()
+            ));
+        }
         Some(format!(
             "{}%   ·   {} of {} {}   ·   {}",
             r.percent,
@@ -90,6 +111,13 @@ mod tests {
         assert!(meter.line().unwrap().starts_with("99%"));
         meter.report(path, 4, 4, 0.);
         assert!(meter.line().unwrap().starts_with("100%"));
+        meter.fit(path, 0, 4, 0.75);
+        assert_eq!(
+            meter.line().unwrap(),
+            "75%   ·   Preparing 4 files   ·   photo.png"
+        );
+        meter.fit(path, 1, 4, 0.925);
+        assert!(meter.line().unwrap().contains("1 of 4 saved"));
         meter.clear();
         assert!(meter.line().is_none());
     }

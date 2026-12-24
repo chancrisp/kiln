@@ -10,25 +10,20 @@ The repository variable `KILN_SIGNING` chooses the service:
 | `azure` | Azure Artifact Signing (the fallback) | Chandler Crisp |
 | not set | Nothing is signed | — |
 
-A tag stops unless it is signed. The one exception is the tag named in the variable `KILN_UNSIGNED_RELEASE`: SignPath Foundation takes only projects that have released already, so `v0.1.0` goes out unsigned. Clear that variable once `v0.1.0` is published.
+The one-time unsigned exception for v0.1.0 is over. Leave `KILN_UNSIGNED_RELEASE` unset. Verify both signing rounds in a manual run before tagging.
 
 ## What is signed
 
 Signing happens in two rounds:
 
-1. **The staged files.** `kiln-app.exe`, `kiln.exe` and `lame_enc.dll` are signed in `dist\stage`, before any package holds them.
+1. **The staged files.** `kiln-app.exe` and `kiln.exe` are signed in `dist\stage`, before any package holds them.
 2. **The MSI.** It is built from those signed files, then signed itself.
 
 The portable ZIP is made from the signed files. The source, FFmpeg source and symbols ZIPs hold no programs that run, so they are not signed. `SHA256SUMS.txt` lists them all.
 
 **FFmpeg isn't signed.** FFmpeg's `ffmpeg.exe`, `ffprobe.exe` and DLLs are another project's binaries. SignPath Foundation's terms don't allow Kiln to sign them, so they ship unsigned inside the signed MSI and ZIP. `packaging\check-signatures.ps1` lists them as `upstream`.
 
-**`lame_enc.dll` may not be signed.** It is LAME's code, built by Kiln's kiln-lame crate. It is signed only if SignPath Foundation agrees that it counts as Kiln's own build. If they don't, three changes go together:
-1. Delete its `pe-file` element from `packaging\signpath\kiln-files.xml`.
-2. In `packaging\check-signatures.ps1`, change the defaults so the check lists it as upstream:
-   - add `'.'` (the top folder) to `-Upstream`;
-   - add `|^lame_enc\.dll$` to the end of `-UpstreamNames`.
-3. Change the check in `crates/kiln-core/tests/packaging.rs` (`the_package_script_builds_and_stages_the_mp3_encoder`) that it is in `kiln-files.xml`.
+**LAME.** Kiln builds LAME from upstream code. Keep it outside the SignPath request unless the Foundation agrees to sign it. The SignPath workflow passes `-SignPathUpstreamLame` to the signature checker for the expected LAME DLL locations only. Other providers still require the DLL to be signed. Test both the portable ZIP and the MSI with a test certificate before tagging.
 
 **The check.** After each round, `packaging\check-signatures.ps1` stops the job unless every Kiln program, DLL and MSI has a `Valid` Authenticode signature. With `-Packages` it also checks the files inside the portable ZIP and inside the MSI (unpacked with `msiexec /a`, which installs nothing).
 

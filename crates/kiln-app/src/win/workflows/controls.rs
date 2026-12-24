@@ -783,6 +783,21 @@ fn built_workflow_dialog() {
         let copy = GetDlgItem(Some(history), 305).unwrap();
         assert_eq!(GetNextDlgTabItem(history, Some(undo), false).unwrap(), copy);
         picture(history, "history.png");
+        // Make the disposable test result unavailable without calling the
+        // Recycle Bin. Refresh via the same details path that follows Undo.
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+        let output = state.borrow().items[0].outputs()[0].clone();
+        std::fs::rename(&output, d.path().join("moved-result.jpg")).unwrap();
+        let _ = SetFocus(Some(undo));
+        assert_eq!(GetFocus(), undo);
+        SendMessageW(
+            history,
+            WM_COMMAND,
+            Some(WPARAM(301 | ((LBN_SELCHANGE as usize) << 16))),
+            None,
+        );
+        assert!(!IsWindowEnabled(undo).as_bool());
+        assert_eq!(GetFocus(), GetDlgItem(Some(history), 301).unwrap());
         DestroyWindow(history).unwrap();
         DestroyWindow(h).unwrap();
         // The picker uses the same compiled resources as the app. Supply

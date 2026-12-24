@@ -500,6 +500,7 @@ pub fn vmaf_spans_and_packets_are_read_right() {
     let log = "frame=  10 fps=0.0\n[Parsed_libvmaf_4 @ 0000029c] VMAF score: 95.868295\n";
     assert_eq!(vmaf::vmaf_of(log), Some(95.868295));
     assert_eq!(vmaf::vmaf_of("no score here"), None);
+    assert_eq!(vmaf::vmaf_of("VMAF score: nan"), None);
     let p = |pts: f64, dur: f64| Pkt {
         pts: Some(pts),
         dur: Some(dur),
@@ -621,6 +622,7 @@ pub fn a_tiny_clip_goes_through_the_video_rows() {
             return;
         }
     }
+    vmaf::check_alignment().expect("VMAF must pair the same frames across time bases");
     // Kiln's video engine is Media Foundation's; its AAC encoder stands in
     // for it being there.
     if !cfg!(windows) || !kiln_media::mf_codecs().aac_enc {

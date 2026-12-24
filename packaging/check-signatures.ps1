@@ -21,6 +21,9 @@
   allow Kiln to sign. They are listed as upstream and never fail the check.
   Any other file there is checked like the rest.
 
+  With -SignPathUpstreamLame, only the expected LAME library beside the
+  Kiln programs is exempt. Other signing providers must sign that DLL.
+
   With -AllowTestCertificate a file also passes when it is signed and the
   signature matches it, but its certificate's root isn't trusted, as with
   SignPath's test signing. The release workflow never passes it for a tag.
@@ -31,6 +34,7 @@
 param(
     [Parameter(Mandatory)][string]$Path,
     [switch]$Packages,
+    [switch]$SignPathUpstreamLame,
     [switch]$AllowTestCertificate,
     [string[]]$Upstream = @('ffmpeg\bin'),
     # Only these names count as upstream there: FFmpeg's own programs and
@@ -47,6 +51,19 @@ $upstreamFiles = 0
 
 function Test-Signed([System.IO.FileInfo]$file, [string]$shown) {
     $rel = $shown.Substring($shown.IndexOf('!') + 1)
+    # SignPath excludes upstream LAME only at the package locations.
+    if ($SignPathUpstreamLame -and $file.Name -eq 'lame_enc.dll') {
+        $expected = if (!$Packages) {
+            $shown -eq 'lame_enc.dll'
+        } else {
+            $shown -match '^(stage\\|portable\\Kiln-[^\\]+\\|Kiln-[^\\!]+-x64-portable\.zip!Kiln-[^\\]+\\|Kiln-[^\\!]+-x64\.msi!(ProgramFiles64Folder\\)?Kiln\\)lame_enc\.dll$'
+        }
+        if ($expected) {
+            Write-Host "upstream $shown"
+            $script:upstreamFiles++
+            return
+        }
+    }
     foreach ($u in $Upstream) {
         # '.' is the top folder of -Path, a ZIP or the installed files.
         $inFolder = if ($u -eq '.') { (Split-Path $rel -Leaf) -eq $rel -or $rel -match '\\Kiln\\[^\\]+$' } else { ('\' + $rel).Contains('\' + $u.TrimEnd('\') + '\') }

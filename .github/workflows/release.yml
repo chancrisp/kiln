@@ -198,7 +198,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Couldn't download the release ffmpeg-lgpl." }
           ./packaging/ffmpeg/unpack-stored.ps1 -From $from
 
-      # Round 1: Kiln's programs and lame_enc.dll, signed where they are
+      # Round 1: Kiln programs (plus LAME for Azure), signed where they are
       # staged, before any package holds them.
       - name: Upload the staged files for SignPath
         id: unsigned-files
@@ -258,7 +258,7 @@ jobs:
         if: env.SIGNING != ''
         shell: pwsh
         run: |
-          $o = @{ AllowTestCertificate = $env:TEST_CERT -eq 'true' }
+          $o = @{ SignPathUpstreamLame = $env:SIGNING -eq 'signpath'; AllowTestCertificate = $env:TEST_CERT -eq 'true' }
           ./packaging/check-signatures.ps1 -Path dist/stage @o
 
       - name: Pack
@@ -316,7 +316,7 @@ jobs:
         if: env.SIGNING != ''
         shell: pwsh
         run: |
-          $o = @{ AllowTestCertificate = $env:TEST_CERT -eq 'true' }
+          $o = @{ SignPathUpstreamLame = $env:SIGNING -eq 'signpath'; AllowTestCertificate = $env:TEST_CERT -eq 'true' }
           ./packaging/check-signatures.ps1 -Path dist -Packages @o
 
       - name: Checksums
@@ -365,7 +365,7 @@ jobs:
           $files = @(Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.zip' -or $_.Name -eq 'SHA256SUMS.txt' }).FullName
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          $signed = if ($env:SIGNING) { 'Both are signed.' } else { 'This release is unsigned. Windows SmartScreen may show a warning. Check the download source and file hash before running it.' }
+          $signed = if ($env:SIGNING -eq 'signpath') { 'Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). The installer and Kiln executables are signed. FFmpeg and LAME are upstream components.' } elseif ($env:SIGNING) { 'The installer and Kiln executables are signed.' } else { 'This release is unsigned. Windows SmartScreen may show a warning. Check the download source and file hash before running it.' }
           (Get-Content packaging/release-notes.md -Raw).Replace('VERSION', $version).Replace('SIGNED_LINE', $signed) | Set-Content $notes
           $pre = if ($version -match '-') { @('--prerelease') } else { @() }
           gh release create $env:GITHUB_REF_NAME -R $env:GITHUB_REPOSITORY --draft --verify-tag --title "Kiln $version" --notes-file $notes @pre @files

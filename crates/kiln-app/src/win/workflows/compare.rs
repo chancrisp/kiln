@@ -25,7 +25,13 @@ pub(super) fn make(
     opts: &Options,
     cancel: &CancelToken,
 ) -> Result<View, String> {
+    if cancel.is_cancelled() {
+        return Err(kiln_core::Error::Cancelled.to_string());
+    }
     let sample = preview(kiln, flow, input, opts, cancel).map_err(|e| e.to_string())?;
+    if cancel.is_cancelled() {
+        return Err(kiln_core::Error::Cancelled.to_string());
+    }
     let play = sample.video
         && kiln
             .registry()
@@ -36,13 +42,20 @@ pub(super) fn make(
             side: 1280,
             square: false,
         };
-        let a = thumbs::fetch(&sample.before, ask, false);
-        let b = thumbs::fetch(&sample.after, ask, false);
+        let a = (!cancel.is_cancelled())
+            .then(|| thumbs::fetch(&sample.before, ask, false))
+            .flatten();
+        let b = (!cancel.is_cancelled())
+            .then(|| thumbs::fetch(&sample.after, ask, false))
+            .flatten();
         unsafe { CoUninitialize() };
         a.zip(b)
     } else {
         None
     };
+    if cancel.is_cancelled() {
+        return Err(kiln_core::Error::Cancelled.to_string());
+    }
     Ok(View {
         sample,
         images,
@@ -54,10 +67,59 @@ struct Loading {
     worker: std::thread::JoinHandle<Result<View, String>>,
 }
 
+/// Drops retired previews off the UI thread so temporary-folder retries on
+/// external player handles never stall dialog navigation or closing.
+#[derive(Default)]
+struct Cleaner {
+    tx: Option<std::sync::mpsc::Sender<View>>,
+    #[cfg(test)]
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Cleaner {
+    fn retire(&mut self, mut view: View) {
+        if let Some(tx) = &self.tx {
+            match tx.send(view) {
+                Ok(()) => return,
+                Err(err) => {
+                    view = err.0;
+                    self.tx = None;
+                }
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<View>();
+        let spawn = std::thread::Builder::new()
+            .name("Kiln preview cleanup".into())
+            .spawn(move || while rx.recv().is_ok() {});
+        if let Ok(handle) = spawn {
+            #[cfg(test)]
+            {
+                self.worker = Some(handle);
+            }
+            #[cfg(not(test))]
+            let _ = handle;
+            if tx.send(view).is_ok() {
+                self.tx = Some(tx);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn finish(mut self) {
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 impl Drop for Browser {
     fn drop(&mut self) {
-        if let Some(task) = &self.loading {
+        if let Some(task) = self.loading.take() {
             task.cancel.cancel();
+        }
+        if let Some(view) = self.view.take() {
+            self.cleaner.retire(view);
         }
     }
 }
@@ -71,6 +133,7 @@ pub(super) struct Browser {
     position: isize,
     loading: Option<Loading>,
     view: Option<View>,
+    cleaner: Cleaner,
 }
 const TIMER: usize = 58;
 
@@ -90,6 +153,7 @@ impl Browser {
             position: 50,
             loading: None,
             view: None,
+            cleaner: Cleaner::default(),
         }
     }
     pub(super) fn show(self, owner: HWND) -> Result<(), String> {
@@ -135,8 +199,9 @@ impl Browser {
         let Some(path) = self.inputs.get(index).cloned() else {
             return;
         };
-        if self.view.take().is_some() {
+        if let Some(previous) = self.view.take() {
             self.position = msg(h, 203, TBM_GETPOS, 0, 0).clamp(0, 100);
+            self.cleaner.retire(previous);
         }
         self.index = index;
         let heading = if self.inputs.len() > 1 {
@@ -205,7 +270,9 @@ impl Browser {
             return;
         };
         if task.cancel.is_cancelled() {
-            let _ = task.worker.join();
+            if let Ok(Ok(view)) = task.worker.join() {
+                self.cleaner.retire(view);
+            }
             self.load(h, self.index);
             return;
         }
@@ -217,7 +284,9 @@ impl Browser {
             Ok(view) => {
                 view.init(h);
                 msg(h, 203, TBM_SETPOS, 1, self.position);
-                self.view = Some(view);
+                if let Some(previous) = self.view.replace(view) {
+                    self.cleaner.retire(previous);
+                }
             }
             Err(reason) => self.failed(h, &reason),
         }
@@ -392,4 +461,113 @@ pub(super) unsafe extern "system" fn dialog(h: HWND, m: u32, w: WPARAM, l: LPARA
         _ => return 0,
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, Instant},
+    };
+
+    fn photo_fixture(dir: &Path) -> (PathBuf, Options, Workflow) {
+        let input = dir.join("photo.png");
+        fs::write(
+            &input,
+            include_bytes!("../../../../../tests/fixtures/photo.png"),
+        )
+        .unwrap();
+        let opts = Options {
+            temp_root: Some(dir.join("tmp")),
+            ..Options::default()
+        };
+        let flow = Workflow::new(
+            "Photo".into(),
+            vec![WorkflowStep::convert("jpg", &opts)],
+            false,
+        );
+        (input, opts, flow)
+    }
+
+    #[test]
+    fn retiring_a_locked_preview_does_not_block_the_caller() {
+        let d = tempfile::tempdir().unwrap();
+        let (input, opts, flow) = photo_fixture(d.path());
+        let kiln = Kiln::new();
+        let sample = preview(&kiln, &flow, &input, &opts, &CancelToken::new()).unwrap();
+        let work_dir = sample.after.parent().unwrap().to_path_buf();
+        // Hold the preview file without delete sharing, as an external player
+        // does, so synchronous WorkDir cleanup would block through its retries.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&sample.after)
+            .unwrap();
+        let view = View {
+            sample,
+            images: None,
+            play: false,
+        };
+        let mut cleaner = Cleaner::default();
+        let start = Instant::now();
+        cleaner.retire(view);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "retiring a locked preview blocked for {elapsed:?}"
+        );
+        drop(held);
+        cleaner.finish();
+        assert!(!work_dir.exists());
+    }
+
+    #[test]
+    fn dropping_browser_with_a_locked_preview_returns_without_waiting() {
+        let d = tempfile::tempdir().unwrap();
+        let (input, opts, flow) = photo_fixture(d.path());
+        let kiln = Arc::new(Kiln::new());
+        let sample = preview(&kiln, &flow, &input, &opts, &CancelToken::new()).unwrap();
+        let work_dir = sample.after.parent().unwrap().to_path_buf();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&sample.after)
+            .unwrap();
+        let mut browser = Browser::new(kiln, flow, vec![input], opts);
+        browser.view = Some(View {
+            sample,
+            images: None,
+            play: false,
+        });
+        let start = Instant::now();
+        drop(browser);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "dropping a browser with a locked preview blocked for {elapsed:?}"
+        );
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while work_dir.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!work_dir.exists());
+    }
+
+    #[test]
+    fn cancelled_make_stops_without_creating_preview() {
+        let d = tempfile::tempdir().unwrap();
+        let (input, opts, flow) = photo_fixture(d.path());
+        let scratch = opts.temp_root.clone().unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = match make(&Kiln::new(), &flow, &input, &opts, &cancel) {
+            Ok(_) => panic!("expected cancelled preview to fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("Cancelled"), "{err}");
+        assert!(!scratch.exists());
+    }
 }

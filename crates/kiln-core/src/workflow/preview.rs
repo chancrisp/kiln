@@ -26,34 +26,38 @@ fn size(path: &Path) -> Result<u64> {
         .map_err(|e| Error::io(path, e))
 }
 
-pub fn preview(
+struct Analysis {
+    warnings: Vec<String>,
+    sample_media: bool,
+    #[cfg(test)]
+    final_source: PathBuf,
+}
+
+fn analyse_steps(
     kiln: &Kiln,
     flow: &Workflow,
     input: &Path,
+    facts: Option<&crate::Facts>,
     opts: &Options,
     cancel: &CancelToken,
-) -> Result<Preview> {
-    flow.validate(kiln).map_err(Error::ToolUnavailable)?;
-    let input = checked_input(input)?;
+) -> Result<Analysis> {
     let r = kiln.registry();
     let f = r
-        .format_of(&input)
+        .format_of(input)
         .ok_or_else(|| Error::UnsupportedInput(String::new()))?;
-    let video = f.kind == Kind::Video;
-    let mut sample_media = video;
+    let mut sample_media = f.kind == Kind::Video;
     let mut warnings = vec![];
-    let mut source = input.clone();
-    let facts = crate::inspect(kiln, &input, opts, cancel);
+    let mut source = input.to_path_buf();
     let mut alpha = facts
-        .as_ref()
         .and_then(|x| x.picture.as_ref())
         .is_some_and(|p| p.alpha);
     let mut animated = facts
-        .as_ref()
         .and_then(|x| x.picture.as_ref())
         .is_some_and(|p| p.animated);
+    let mut long_side = facts
+        .and_then(|x| x.picture.as_ref())
+        .map(|p| p.width.max(p.height));
     if facts
-        .as_ref()
         .and_then(|x| x.media.as_ref()?.hdr)
         .is_some_and(|h| h != kiln_media::video::Hdr::None)
     {
@@ -68,17 +72,38 @@ pub fn preview(
         {
             warnings.push("Location and camera details will be removed.".into());
         }
-        if let Some(target) = step.target() {
+        let resize_skips = matches!(step.action, Action::Tool(Tool::Resize))
+            && matches!(
+                (long_side, step.settings.tool.long_side),
+                (Some(current), Some(cap)) if current <= cap
+            );
+        let next = if resize_skips {
+            source.clone()
+        } else {
+            step.next_path(kiln, &source)
+        };
+        let target: Option<String> = match step.target() {
+            Some(target) => Some(target.to_owned()),
+            None if !resize_skips => {
+                let from_ext = r.format_of(&source).map(|x| x.ext.as_str());
+                let to_ext = r.format_of(&next).map(|x| x.ext.as_str());
+                to_ext
+                    .filter(|&ext| from_ext != Some(ext))
+                    .map(str::to_owned)
+            }
+            None => None,
+        };
+        if let Some(target) = target {
             let t = r
-                .format(target)
-                .ok_or_else(|| Error::UnsupportedInput(target.into()))?;
+                .format(&target)
+                .ok_or_else(|| Error::UnsupportedInput(target.clone()))?;
             // A short audio/video clip omits subtitle streams and can't
             // predict the byte count of a still or a text file.
             sample_media &= matches!(t.kind, Kind::Video | Kind::Audio);
             if source == input {
-                warnings.extend(kiln.drops_reading_with(&source, target, opts, cancel));
+                warnings.extend(kiln.drops_reading_with(&source, &target, opts, cancel));
             } else {
-                warnings.extend(kiln.drops(&source, target, None));
+                warnings.extend(kiln.drops(&source, &target, None));
             }
             if alpha && matches!(t.ext.as_str(), "jpg" | "bmp") {
                 warnings.push("The result may lose transparency.".into());
@@ -99,11 +124,59 @@ pub fn preview(
                 }
                 _ => {}
             }
-            source.set_extension(&t.ext);
+            source = next;
+        }
+        match (
+            &step.action,
+            step.settings.tool.long_side,
+            step.settings.quality.size,
+        ) {
+            (Action::Tool(Tool::Resize), Some(cap), _)
+            | (Action::Convert(_), _, crate::Limit::Max(cap)) => {
+                long_side = long_side.map(|current| current.min(cap));
+            }
+            _ => {}
         }
     }
     warnings.sort();
     warnings.dedup();
+    Ok(Analysis {
+        warnings,
+        sample_media,
+        #[cfg(test)]
+        final_source: source,
+    })
+}
+
+pub fn preview(
+    kiln: &Kiln,
+    flow: &Workflow,
+    input: &Path,
+    opts: &Options,
+    cancel: &CancelToken,
+) -> Result<Preview> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    flow.validate(kiln).map_err(Error::ToolUnavailable)?;
+    let input = checked_input(input)?;
+    let r = kiln.registry();
+    let f = r
+        .format_of(&input)
+        .ok_or_else(|| Error::UnsupportedInput(String::new()))?;
+    let video = f.kind == Kind::Video;
+    let facts = crate::inspect(kiln, &input, opts, cancel);
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let Analysis {
+        mut warnings,
+        sample_media,
+        ..
+    } = analyse_steps(kiln, flow, &input, facts.as_ref(), opts, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     let work = WorkDir::for_options(opts)?;
     let mut before = input.clone();
     let mut ratio = 1.0;
@@ -116,6 +189,9 @@ pub fn preview(
         let seconds = ffmpeg::probe_duration(opts, &input, &mut ctx)?.ok_or_else(|| {
             Error::ToolUnavailable("Video previews need FFprobe to read the duration.".into())
         })?;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         if seconds > 7.0 {
             before = work.path().join(format!("sample.{}", f.ext));
             let args = ["-t", "6", "-map", "0:v:0", "-map", "0:a?", "-c", "copy"].map(Into::into);
@@ -128,6 +204,9 @@ pub fn preview(
                 span: (0., 1.),
             }
             .run(opts, &mut ctx)?;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let actual = ffmpeg::probe_duration(opts, &before, &mut ctx)?.unwrap_or(6.);
             ratio = (seconds / actual).max(1.);
             for s in &mut sample.steps {
@@ -144,11 +223,17 @@ pub fn preview(
             }
         }
     }
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     let options = Options {
         out_dir: Some(work.path().to_owned()),
         ..opts.clone()
     };
     let outputs = sample.run(kiln, &before, &options, &mut |_| {}, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     let after = outputs
         .first()
         .ok_or_else(|| Error::ToolUnavailable("There is no output to preview.".into()))?
@@ -307,5 +392,237 @@ mod tests {
         drop(p);
         assert!(!temp.exists());
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn heic_resize_tracks_the_intermediate_jpg_warnings() {
+        let kiln = Kiln::new();
+        let opts = Options::default();
+        let cancel = CancelToken::new();
+        let mut resize_opts = opts.clone();
+        resize_opts.tool.long_side = Some(32);
+        let mut noop_resize_opts = opts.clone();
+        noop_resize_opts.tool.long_side = Some(128);
+
+        let transparent_image = |ext: &str| crate::Facts {
+            ext: ext.into(),
+            kind: Kind::Image,
+            bytes: 2_781,
+            picture: Some(crate::Picture {
+                width: 64,
+                height: 48,
+                alpha: true,
+                animated: false,
+                look: crate::Look::Photo,
+            }),
+            media: None,
+            pdf: None,
+            bars: None,
+            estimates: std::collections::BTreeMap::new(),
+            compressed: None,
+            audio_problem: None,
+            silent: false,
+        };
+
+        let heic = Path::new("photo.heic");
+        let heic_facts = transparent_image("heic");
+
+        let resize_then_png = Workflow::new(
+            "HeicResizePng".into(),
+            vec![
+                WorkflowStep::tool(Tool::Resize, &resize_opts),
+                WorkflowStep::convert("png", &opts),
+            ],
+            false,
+        );
+        let jpg_then_png = Workflow::new(
+            "HeicJpgPng".into(),
+            vec![
+                WorkflowStep::convert("jpg", &opts),
+                WorkflowStep::convert("png", &opts),
+            ],
+            false,
+        );
+        let a = analyse_steps(
+            &kiln,
+            &resize_then_png,
+            heic,
+            Some(&heic_facts),
+            &opts,
+            &cancel,
+        )
+        .unwrap();
+        let b = analyse_steps(
+            &kiln,
+            &jpg_then_png,
+            heic,
+            Some(&heic_facts),
+            &opts,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(a.warnings, b.warnings);
+        assert!(a.warnings.iter().any(|w| w.contains("transparency")));
+        assert!(a.warnings.iter().any(|w| w.contains("metadata")));
+        assert_eq!(
+            a.final_source.extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
+
+        let resize_only = Workflow::new(
+            "HeicResize".into(),
+            vec![WorkflowStep::tool(Tool::Resize, &resize_opts)],
+            false,
+        );
+        let only =
+            analyse_steps(&kiln, &resize_only, heic, Some(&heic_facts), &opts, &cancel).unwrap();
+        assert_eq!(
+            only.final_source.extension().and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+        assert!(only.warnings.iter().any(|w| w.contains("transparency")));
+        assert!(only.warnings.iter().any(|w| w.contains("metadata")));
+
+        let strip_then_webp = Workflow::new(
+            "HeicStripWebp".into(),
+            vec![
+                WorkflowStep::tool(Tool::RemoveLocation, &opts),
+                WorkflowStep::convert("webp", &opts),
+            ],
+            false,
+        );
+        let stripped = analyse_steps(
+            &kiln,
+            &strip_then_webp,
+            heic,
+            Some(&heic_facts),
+            &opts,
+            &cancel,
+        )
+        .unwrap();
+        assert!(stripped.warnings.iter().any(|w| w.contains("Location")));
+        assert!(stripped.warnings.iter().any(|w| w.contains("transparency")));
+        assert_eq!(
+            stripped.final_source.extension().and_then(|e| e.to_str()),
+            Some("webp")
+        );
+
+        // When Resize is a no-op (picture already fits), HEIC stays HEIC.
+        let noop_flow = Workflow::new(
+            "HeicNoopResizePng".into(),
+            vec![
+                WorkflowStep::tool(Tool::Resize, &noop_resize_opts),
+                WorkflowStep::convert("png", &opts),
+            ],
+            false,
+        );
+        let noop =
+            analyse_steps(&kiln, &noop_flow, heic, Some(&heic_facts), &opts, &cancel).unwrap();
+        assert!(!noop.warnings.iter().any(|w| w.contains("transparency")));
+
+        // PNG resize stays PNG, so transparency is preserved into WEBP and lost into JPG.
+        let png = Path::new("clear.png");
+        let png_facts = transparent_image("png");
+        let png_resize_webp = Workflow::new(
+            "PngResizeWebp".into(),
+            vec![
+                WorkflowStep::tool(Tool::Resize, &resize_opts),
+                WorkflowStep::convert("webp", &opts),
+            ],
+            false,
+        );
+        let kept = analyse_steps(
+            &kiln,
+            &png_resize_webp,
+            png,
+            Some(&png_facts),
+            &opts,
+            &cancel,
+        )
+        .unwrap();
+        assert!(!kept.warnings.iter().any(|w| w.contains("transparency")));
+
+        let png_resize_jpg = Workflow::new(
+            "PngResizeJpg".into(),
+            vec![
+                WorkflowStep::tool(Tool::Resize, &resize_opts),
+                WorkflowStep::convert("jpg", &opts),
+            ],
+            false,
+        );
+        let flattened = analyse_steps(
+            &kiln,
+            &png_resize_jpg,
+            png,
+            Some(&png_facts),
+            &opts,
+            &cancel,
+        )
+        .unwrap();
+        assert!(flattened
+            .warnings
+            .iter()
+            .any(|w| w.contains("transparency")));
+    }
+
+    #[test]
+    fn heic_resize_preview_matches_intermediate_jpg_warnings() {
+        let kiln = Kiln::new();
+        let opts = Options::default();
+        let mut resize_opts = opts.clone();
+        resize_opts.tool.long_side = Some(32);
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/sample.heic");
+        let resize_flow = Workflow::new(
+            "HeicResizePng".into(),
+            vec![
+                WorkflowStep::tool(Tool::Resize, &resize_opts),
+                WorkflowStep::convert("png", &opts),
+            ],
+            false,
+        );
+        let jpg_flow = Workflow::new(
+            "HeicJpgPng".into(),
+            vec![
+                WorkflowStep::convert("jpg", &opts),
+                WorkflowStep::convert("png", &opts),
+            ],
+            false,
+        );
+        let cancel = CancelToken::new();
+        let view = match preview(&kiln, &resize_flow, &input, &opts, &cancel) {
+            Ok(view) => view,
+            Err(Error::NeedsExtension { .. } | Error::EngineMissing { .. }) => return,
+            Err(e) => panic!("unexpected HEIC preview error: {e:?}"),
+        };
+        let jpg_view = preview(&kiln, &jpg_flow, &input, &opts, &cancel).unwrap();
+        assert_eq!(view.after.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(image::image_dimensions(&view.after).unwrap(), (32, 24));
+        assert_eq!(view.warnings, jpg_view.warnings);
+    }
+
+    #[test]
+    fn cancelled_preview_stops_before_creating_outputs() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = d.path().join("tmp");
+        let input = d.path().join("photo.png");
+        fs::write(
+            &input,
+            include_bytes!("../../../../tests/fixtures/photo.png"),
+        )
+        .unwrap();
+        let opts = Options {
+            temp_root: Some(scratch.clone()),
+            ..Options::default()
+        };
+        let flow = Workflow::new(
+            "Photo".into(),
+            vec![WorkflowStep::convert("jpg", &opts)],
+            false,
+        );
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let result = preview(&Kiln::new(), &flow, &input, &opts, &cancel);
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(!scratch.exists());
     }
 }

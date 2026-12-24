@@ -135,6 +135,24 @@ pub fn command_lines(exe: &Path, format: &str, files: &[PathBuf]) -> Vec<Vec<u16
     if files_in_line > 0 {
         lines.push(line);
     }
+    if format == "workflows" && lines.len() > 1 {
+        // A combined size budget belongs to one Explorer invocation. Keep
+        // the parts distinct even if another selection launches in between.
+        // LINE_LIMIT leaves over 2,700 units for this short suffix.
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let ticks = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        let pid = std::process::id();
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let total = lines.len();
+        for (index, line) in lines.iter_mut().enumerate() {
+            let suffix = format!("-{pid:08x}{ticks:016x}{seq:08x}-{index}-{total}");
+            line.splice(head.len()..head.len(), suffix.encode_utf16());
+        }
+    }
     lines
 }
 
@@ -315,6 +333,26 @@ mod tests {
             lines.iter().map(|l| text(l)).collect::<Vec<_>>(),
             [r#""C:\K\kiln-app.exe" --to=webp "C:\a\1.png" "C:\a\2.png""#]
         );
+    }
+
+    #[test]
+    fn workflow_chunks_are_ordered_and_unique_to_one_invocation() {
+        let files = many(2000);
+        let split = || command_lines(Path::new("kiln-app.exe"), "workflows", &files);
+        let lines = split();
+        assert!(lines.len() > 1);
+        let first = argv(&text(&lines[0]))[1].clone();
+        assert_ne!(first, argv(&text(&split()[0]))[1]);
+        let id = first.split('-').nth(3).unwrap();
+        assert_eq!(id.len(), 32);
+        let mut paths = vec![];
+        for (i, line) in lines.iter().enumerate() {
+            let args = argv(&text(line));
+            assert_eq!(args[1], format!("--to=workflows-{id}-{i}-{}", lines.len()));
+            assert!(line.len() < 32767);
+            paths.extend(args[2..].iter().map(PathBuf::from));
+        }
+        assert_eq!(paths, files);
     }
 
     #[test]

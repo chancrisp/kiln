@@ -254,6 +254,13 @@ fn no_selection_at_all_is_a_hidden_menu_not_an_error() {
 }
 
 #[test]
+fn mixed_supported_files_can_open_workflows_without_a_common_target() {
+    let (c, _) = command();
+    let (_d, mixed, _) = selection(&["one.jpg", "two.mp4", "three.pdf"]);
+    assert_eq!(submenu(&c, &mixed), ["Workflows…"]);
+}
+
+#[test]
 fn workflows_opens_the_chooser_with_every_selected_file() {
     let (c, run) = command();
     let (_d, a, paths) = selection(&["one.png", "two.png"]);

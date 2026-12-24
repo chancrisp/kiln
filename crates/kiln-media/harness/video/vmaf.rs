@@ -145,7 +145,62 @@ pub fn vmaf_of(log: &str) -> Option<f64> {
     log.lines()
         .rev()
         .find_map(|l| l.split("VMAF score:").nth(1))
-        .and_then(|v| v.trim().parse().ok())
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|score| score.is_finite())
+}
+
+// A 30 fps frame at 33 ms represents the 33.333 ms reference frame.
+// The default framesync policy would compare it with the previous frame.
+fn metric(threads: usize, model: Model) -> String {
+    let model = match model {
+        Model::Default => "",
+        Model::NoEnhancement => ":model=version=vmaf_v0.6.1neg",
+    };
+    format!("libvmaf=n_threads={threads}:ts_sync_mode=nearest{model}")
+}
+
+/// Both branches contain identical pixels. Only one clock is rounded to
+/// milliseconds. Compare with an exact-clock control, not a magic score.
+pub(super) fn check_alignment() -> Result<(), String> {
+    let score = |clock: &str| -> Result<f64, String> {
+        let graph = format!(
+            "[0:v]split=2[a][b];[a]settb={clock},setpts=PTS-STARTPTS[d];\
+             [b]setpts=PTS-STARTPTS[r];[d][r]{}",
+            metric(2, Model::Default)
+        );
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-nostdin",
+            "-hide_banner",
+            "-filter_complex_threads",
+            "1",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=30:d=2",
+            "-filter_complex",
+            &graph,
+            "-fps_mode",
+            "passthrough",
+            "-threads",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ]);
+        let out = run(&mut cmd, WORK_LIMIT)?;
+        vmaf_of(&String::from_utf8_lossy(&out.stderr))
+            .filter(|_| out.status.success())
+            .ok_or_else(|| tail(&out.stderr))
+    };
+    let exact = score("1/30")?;
+    let rounded = score("1/1000")?;
+    if exact < 95.0 || (exact - rounded).abs() > 0.05 {
+        return Err(format!(
+            "Identical frames scored {exact} and {rounded} after timestamp rounding"
+        ));
+    }
+    Ok(())
 }
 
 /// VMAF of `distorted` (whose tags are `tags`) against `reference`, both
@@ -160,15 +215,12 @@ pub fn vmaf(
     model: Model,
 ) -> Result<f64, String> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let model = match model {
-        Model::Default => "",
-        Model::NoEnhancement => ":model=version=vmaf_v0.6.1neg",
-    };
     let graph = format!(
         "[0:v]setpts=PTS-STARTPTS,{}[d];[1:v]setpts=PTS-STARTPTS,{}[r];\
-         [d][r]libvmaf=n_threads={threads}{model}",
+         [d][r]{}",
         reference.chain_for(tags, fix),
-        reference.chain()
+        reference.chain(),
+        metric(threads, model)
     );
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-nostdin", "-hide_banner", "-i"])

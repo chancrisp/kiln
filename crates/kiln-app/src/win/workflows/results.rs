@@ -41,7 +41,11 @@ unsafe extern "system" fn drag(
     DefSubclassProc(w, m, a, b)
 }
 fn details(h: HWND, r: &Record) {
-    let mut lines = vec![r.dir.display().to_string()];
+    let mut lines: Vec<_> = r
+        .folders(false)
+        .iter()
+        .map(|dir| dir.display().to_string())
+        .collect();
     for row in &r.rows {
         lines.push(format!(
             "{} · {}",
@@ -52,23 +56,27 @@ fn details(h: HWND, r: &Record) {
             lines.push(format!("    {e}"))
         }
         for file in &row.outputs {
-            lines.push(format!(
-                "    {} · {}",
-                file.path.display(),
-                kiln_core::about(file.bytes)
-            ))
+            lines.push(if row.live() && !file.verified() {
+                format!("    {} · Couldn't verify", file.path.display())
+            } else {
+                format!(
+                    "    {} · {}",
+                    file.path.display(),
+                    kiln_core::about(file.bytes)
+                )
+            })
         }
     }
     set(h, 302, &lines.join("\r\n"));
     let has = !r.outputs().is_empty();
-    for id in 304..=306 {
-        enable(h, id, has);
+    let retry = (r.flow.is_some() || r.fit_limit.is_some()) && !r.retry().is_empty();
+    for (id, on) in [(303, retry), (304, has), (305, has), (306, has)] {
+        // Undo turns itself off. Leave the keyboard on the list.
+        if !on {
+            transfer_focus(h, id, 301);
+        }
+        enable(h, id, on);
     }
-    enable(
-        h,
-        303,
-        (r.flow.is_some() || r.fit_limit.is_some()) && !r.retry().is_empty(),
-    );
     set(
         h,
         307,
@@ -76,12 +84,30 @@ fn details(h: HWND, r: &Record) {
             "Saved history. Only unchanged inputs can be retried."
         } else if has && r.has_earlier_outputs() {
             "Only this session’s results can be shared or undone."
+        } else if r.has_unverified() {
+            "Results Kiln couldn't verify can't be shared or undone."
         } else if has {
             "Drag the results or copy them to paste into another app."
         } else {
             ""
         },
     );
+}
+fn going_to(folders: &[&std::path::Path]) -> String {
+    const SHOWN: usize = 4;
+    if let [only] = folders {
+        return format!("New results go to {}.", only.display());
+    }
+    let mut text = "New results go to:".to_owned();
+    for dir in folders.iter().take(SHOWN) {
+        text.push_str(&format!("\r\n{}", dir.display()));
+    }
+    match folders.len().saturating_sub(SHOWN) {
+        0 => {}
+        1 => text.push_str("\r\n1 more folder"),
+        n => text.push_str(&format!("\r\n{n} more folders")),
+    }
+    text
 }
 impl Results {
     fn act(&mut self, h: HWND, id: usize, code: usize) {
@@ -102,9 +128,9 @@ impl Results {
                 && confirm(
                     h,
                     &format!(
-                        "Retry {n} unfinished {noun} with {}? New results go to {}.",
+                        "Retry {n} unfinished {noun} with {}? {}",
                         r.name,
-                        r.dir.display()
+                        going_to(&r.folders(true))
                     ),
                 )
             {
@@ -198,4 +224,20 @@ pub(super) unsafe extern "system" fn dialog(h: HWND, m: u32, w: WPARAM, l: LPARA
         _ => results.act(h, w.0 & 0xffff, w.0 >> 16),
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_retry_names_every_folder_it_saves_to() {
+        let dirs: Vec<_> = (0..6)
+            .map(|i| PathBuf::from(format!("folder{i}")))
+            .collect();
+        let dirs: Vec<_> = dirs.iter().map(PathBuf::as_path).collect();
+        assert_eq!(going_to(&dirs[..1]), "New results go to folder0.");
+        let two = going_to(&dirs[..2]);
+        assert!(two.contains("folder0") && two.ends_with("folder1"), "{two}");
+        assert!(going_to(&dirs).ends_with("folder3\r\n2 more folders"));
+    }
 }

@@ -313,7 +313,7 @@ source's first (the nearest of its first four, compared small and gray). VMAF re
 luma, so the colour is checked apart: the mean U and V over ten frames within 12 levels of the \
 source's (through Hable's curve for a tone-mapped output). VMAF is FFmpeg's libvmaf \
 with the default model, both sides scaled to the source's upright size and pixel format and synced \
-by their times from the first frame (-fps_mode passthrough); FFmpeg turns rotated inputs upright. \
+by nearest timestamp from the first frame (ts_sync_mode=nearest, -fps_mode passthrough); FFmpeg turns rotated inputs upright. \
 Colour (R73): an untagged source is labelled as players read it (R68: BT.601 under 720 lines, else \
 BT.709); every tagged file keeps its tags and is converted into the reference's matrix by scale, \
 with the input's matrix named from its stream's tags, \

@@ -5726,8 +5726,9 @@ fn with_animations_on_the_pane_slides_in_from_the_frame_drawn_as_the_window_is_w
             app.motion.folding(widened),
             "the slide is running, so frames keep being asked for"
         );
-        // The first frame at the new size: where the slide begins.
-        let (fold, pane) = app.drawn;
+        // SetWindowPos can dispatch more paints before it returns.
+        let (width, (fold, pane)) = app.first_at_width;
+        assert_eq!(width, 900.0);
         assert!((0.0..1.0).contains(&fold), "{fold}");
         assert_eq!(pane, fold > 0.0, "the pane is drawn as soon as it shows");
     });
@@ -6945,6 +6946,35 @@ fn convert_launches(rig: &Rig, to: &str, files: &[PathBuf]) {
 }
 
 #[test]
+fn a_split_explorer_workflow_opens_once_in_selection_order() {
+    let rig = empty_rig();
+    let first = a_png(&rig, "first.png");
+    let last = a_png(&rig, "last.png");
+    let dialogs = Rc::new(RefCell::new(Vec::new()));
+    let seen = dialogs.clone();
+    script::answer_with(move |_, effect| {
+        let Effect::Workflows { editor, .. } = effect else {
+            panic!("unexpected dialog")
+        };
+        seen.borrow_mut().push(editor.input_paths().to_vec());
+        Reply::Ok(true)
+    });
+    let send_part = |index, path: &PathBuf| {
+        let to = format!("workflows-0123456789abcdef0123456789abcdef-{index}-2");
+        let data = handoff::encode_convert(&to, std::slice::from_ref(path));
+        let (to, paths) = handoff::decode_convert(&data).unwrap();
+        rig.app(|app| app.convert_arrived(to, paths));
+    };
+    send_part(1, &last);
+    rig.app(|app| assert!(app.incoming.walks.is_empty()));
+    send_part(0, &first);
+    assert!(pump_until(&rig, Duration::from_secs(10), |_| !dialogs
+        .borrow()
+        .is_empty()));
+    assert_eq!(*dialogs.borrow(), [vec![first, last]]);
+}
+
+#[test]
 fn twelve_files_from_the_convert_to_menu_each_start_once() {
     // Twelve launches, one per photo, each handing its file to the window.
     let rig = empty_rig();
@@ -7034,5 +7064,39 @@ fn files_to_convert_that_come_under_a_dialog_wait_and_then_start() {
     rig.app(|app| {
         assert!(app.incoming.queued_convert.is_empty());
         app.work.runner.cancel_all();
+    });
+}
+
+#[test]
+fn an_open_conversion_list_refreshes_its_pinned_workflows() {
+    use kiln_core::workflow::{Workflow, WorkflowStep};
+    let rig = empty_rig();
+    let (a, _) = two_listed_a_selected(&rig);
+    let flow = Arc::new(Workflow::new(
+        "Email".into(),
+        vec![WorkflowStep::convert("jpg", &Default::default())],
+        true,
+    ));
+    rig.app(|app| {
+        fold_pane(app);
+        app.convert_selection(false);
+        for catalog in [vec![flow.clone()], vec![]] {
+            let pinned = !catalog.is_empty();
+            app.workflows_arrived(catalog);
+            let w = app
+                .wheel
+                .as_ref()
+                .filter(|w| w.is_open())
+                .expect("open list");
+            assert_eq!(w.paths(), std::slice::from_ref(&a));
+            let ring = w.ring();
+            assert_eq!(
+                ring.items
+                    .iter()
+                    .chain(ring.more_items())
+                    .any(|i| i.action == Action::Workflow(flow.clone())),
+                pinned
+            );
+        }
     });
 }

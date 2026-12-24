@@ -8,6 +8,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Save a new workflow definition or history record without exposing
+/// partial TOML to readers or replacing a competing writer's file.
+pub fn save_new_record(path: &Path, text: &str) -> std::io::Result<()> {
+    publish(path, |file| file.write_all(text.as_bytes()))
+}
+
+fn publish(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut staged =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    write(staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    staged.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 const MAX_BYTES: u64 = 65536;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,9 +90,21 @@ fn version_folder(dir: &Path) -> Result<PathBuf, String> {
     {
         return Err("Choose a regular workflow versions folder.".into());
     }
-    let version = versions.join(format!("{now}-{}", std::process::id()));
-    fs::create_dir(&version).map_err(|e| e.to_string())?;
-    Ok(version)
+    // Preserve the existing timestamp-pid grammar even on coarse clocks.
+    for stamp in now.. {
+        let version = versions.join(format!("{stamp}-{}", std::process::id()));
+        match fs::create_dir(&version) {
+            Ok(()) => return Ok(version),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    unreachable!()
+}
+
+fn same_definition(source: &Path, target: &Path) -> bool {
+    target.symlink_metadata().is_ok_and(|m| m.is_file())
+        && fs::canonicalize(source).is_ok_and(|s| fs::canonicalize(target).is_ok_and(|t| t == s))
 }
 
 impl WorkflowStep {
@@ -172,24 +202,25 @@ impl Workflow {
             .collect::<Vec<_>>()
             .join(" → ")
     }
-    pub fn save(&self, kiln: &Kiln, dir: &Path) -> Result<PathBuf, String> {
+    fn definition(&self, kiln: &Kiln) -> Result<String, String> {
         self.validate(kiln)?;
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         if text.len() as u64 > MAX_BYTES {
             return Err("This workflow is too large.".into());
         }
+        Ok(text)
+    }
+    pub fn save(&self, kiln: &Kiln, dir: &Path) -> Result<PathBuf, String> {
+        let text = self.definition(kiln)?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("{}.toml", self.name));
-        let mut file = fs::File::create_new(&path).map_err(|e| {
+        save_new_record(&path, &text).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 "A workflow already has that name. Choose another name.".to_owned()
             } else {
                 e.to_string()
             }
         })?;
-        file.write_all(text.as_bytes())
-            .and_then(|_| file.sync_all())
-            .map_err(|e| e.to_string())?;
         Ok(path)
     }
     /// Update only an explicitly selected, unchanged definition. Leave a
@@ -202,19 +233,34 @@ impl Workflow {
         if self == expected {
             return Ok(());
         }
+        self.replace_definition(kiln, dir, expected)
+    }
+
+    // Called for an edit, or a spelling change on a case-insensitive volume.
+    fn replace_definition(&self, kiln: &Kiln, dir: &Path, expected: &Self) -> Result<(), String> {
+        let text = self.definition(kiln)?;
         let version = version_folder(dir)?;
-        let path = dir.join(format!("{}.toml", self.name));
-        let mut backup =
-            fs::File::create_new(version.join("previous.toml")).map_err(|e| e.to_string())?;
-        let old = fs::File::open(&path).map_err(|e| e.to_string())?;
-        std::io::copy(&mut old.take(MAX_BYTES + 1), &mut backup)
-            .and_then(|_| backup.sync_all())
+        let source = dir.join(format!("{}.toml", expected.name));
+        let target = dir.join(format!("{}.toml", self.name));
+        let old = fs::File::open(&source).map_err(|e| e.to_string())?;
+        publish(&version.join("previous.toml"), |backup| {
+            std::io::copy(&mut old.take(MAX_BYTES + 1), backup).map(|_| ())
+        })
+        .map_err(|e| e.to_string())?;
+        let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        staged
+            .write_all(text.as_bytes())
+            .and_then(|_| staged.as_file().sync_all())
             .map_err(|e| e.to_string())?;
-        let staged = self.save(kiln, &version.join("next"))?;
-        if Self::load(kiln, dir, &self.name)? != *expected {
+        if Self::load(kiln, dir, &expected.name)? != *expected
+            || (source != target && !same_definition(&source, &target))
+        {
             return Err("This workflow changed. Reopen it before saving.".into());
         }
-        fs::rename(staged, path).map_err(|e| e.to_string())
+        staged
+            .persist(target)
+            .map(|_| ())
+            .map_err(|e| e.error.to_string())
     }
     pub fn load(kiln: &Kiln, dir: &Path, name: &str) -> Result<Self, String> {
         valid_name(name)?;
@@ -302,6 +348,16 @@ impl Workflow {
             name,
             ..self.clone()
         };
+        valid_name(&new.name)?;
+        if self.name != new.name
+            && self.name.to_lowercase() == new.name.to_lowercase()
+            && same_definition(
+                &dir.join(format!("{}.toml", self.name)),
+                &dir.join(format!("{}.toml", new.name)),
+            )
+        {
+            return new.replace_definition(kiln, dir, self);
+        }
         new.save(kiln, dir)?;
         self.archive(kiln, dir)
             .map_err(|e| format!("Saved a copy as {} but kept the original. {e}", new.name))
@@ -469,6 +525,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_save_leaves_the_name_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Retry.toml");
+        let result = publish(&path, |file| {
+            file.write_all(b"version =")?;
+            Err(std::io::Error::other("interrupted"))
+        });
+        assert!(result.unwrap_err().to_string().contains("interrupted"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let kiln = Kiln::new();
+        let flow = Workflow::new(
+            "Retry".into(),
+            vec![WorkflowStep::convert("jpg", &Options::default())],
+            false,
+        );
+        flow.save(&kiln, dir.path()).unwrap();
+        assert_eq!(Workflow::load(&kiln, dir.path(), "Retry").unwrap(), flow);
+    }
+
+    #[test]
+    fn a_concurrent_save_cannot_replace_an_existing_definition() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Race.toml");
+        let err = publish(&path, |file| {
+            file.write_all(b"new")?;
+            let mut first = fs::File::create_new(&path)?;
+            first.write_all(b"original")
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn rename_restore_and_conflicts_keep_both_definitions() {
         let kiln = Kiln::new();
         let temp = tempfile::tempdir().unwrap();
@@ -505,6 +596,36 @@ mod tests {
             .unwrap()
             .iter()
             .any(|(_, f)| f == &newer));
+    }
+
+    #[test]
+    fn case_only_rename_keeps_a_recoverable_original() {
+        let kiln = Kiln::new();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let original = Workflow::new(
+            "email".into(),
+            vec![WorkflowStep::convert("jpg", &Options::default())],
+            true,
+        );
+        let path = original.save(&kiln, dir).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        original.rename(&kiln, dir, "Email".into()).unwrap();
+        let renamed = Workflow::load(&kiln, dir, "Email").unwrap();
+        assert_eq!(renamed.name, "Email");
+        assert_eq!(renamed.steps, original.steps);
+        assert_eq!(load_library(&kiln, dir).unwrap().0, [renamed]);
+        let versions = Workflow::versions(&kiln, dir).unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].1, original);
+        let folder = fs::read_dir(dir.join("versions"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(folder.join("previous.toml")).unwrap(), bytes);
+        assert!(!folder.join("next").exists());
     }
 
     #[test]

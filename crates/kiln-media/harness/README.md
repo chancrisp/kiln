@@ -127,8 +127,10 @@ and a graphics-card row the processor wrote because the card fell back.
 
 VMAF is FFmpeg's `libvmaf` with its default model. Both sides are scaled to
 the reference's upright size and pixel format, and their frames are synced
-by their times from the first (`setpts=PTS-STARTPTS`, `-fps_mode
-passthrough`), which also lines up variable frame rates. FFmpeg turns rotated
+by the nearest timestamp relative to the first frame (`setpts=PTS-STARTPTS`,
+`ts_sync_mode=nearest`, `-fps_mode passthrough`). This requires an FFmpeg
+build with nearest timestamp sync. The synthetic check compares identical
+30 fps frames with and without millisecond rounding. FFmpeg turns rotated
 inputs upright as it reads them. Colour (R73): a file that says nothing of
 its colour is labelled the way players read it (R68: BT.601 under 720 lines,
 else BT.709); every tagged file keeps its own tags and `scale` converts it

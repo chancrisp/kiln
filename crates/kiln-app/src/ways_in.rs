@@ -485,13 +485,71 @@ pub const ARRIVALS_SETTLE: Duration = Duration::from_millis(250);
 /// gathered until none has come for [`ARRIVALS_SETTLE`].
 #[derive(Debug, Default)]
 pub struct Arrivals {
+    workflow_parts: std::collections::HashMap<u128, WorkflowParts>,
     last: Option<Instant>,
     paths: Vec<PathBuf>,
     /// `paths`, to find one again at once however many arrive.
     seen: std::collections::HashSet<PathBuf>,
 }
 
+#[derive(Debug)]
+struct WorkflowParts {
+    deadline: Instant,
+    count: usize,
+    files: std::collections::BTreeMap<usize, Vec<PathBuf>>,
+}
+
 impl Arrivals {
+    /// Assemble in command order, never by arrival time. A lost launch
+    /// must not turn a partial selection into an independent size budget.
+    pub(crate) fn workflow_files(
+        &mut self,
+        (id, index, count): (u128, usize, usize),
+        files: Vec<PathBuf>,
+        now: Instant,
+    ) -> Result<Option<Vec<PathBuf>>, &'static str> {
+        let pending = &mut self.workflow_parts;
+        if pending.len() >= 32 && !pending.contains_key(&id) {
+            return Err("Too many selections are arriving. Try again shortly.");
+        }
+        let group = pending.entry(id).or_insert_with(|| WorkflowParts {
+            deadline: now + Duration::from_secs(60),
+            count,
+            files: Default::default(),
+        });
+        if group.count != count
+            || group.deadline <= now
+            || group
+                .files
+                .get(&index)
+                .is_some_and(|existing| *existing != files)
+        {
+            pending.remove(&id);
+            return Err("The Explorer selection changed. Select the files again.");
+        }
+        group.files.insert(index, files);
+        if group.files.len() != count {
+            return Ok(None);
+        }
+        Ok(pending
+            .remove(&id)
+            .map(|group| group.files.into_values().flatten().collect()))
+    }
+
+    pub(crate) fn next_wake(&self, now: Instant) -> Option<Duration> {
+        self.workflow_parts
+            .values()
+            .map(|p| p.deadline.saturating_duration_since(now))
+            .chain(self.wait(now))
+            .min()
+    }
+
+    pub(crate) fn expire_workflows(&mut self, now: Instant) -> bool {
+        let before = self.workflow_parts.len();
+        self.workflow_parts.retain(|_, part| part.deadline > now);
+        before != self.workflow_parts.len()
+    }
+
     /// `paths` arrived at `now`.
     pub fn arrived(&mut self, paths: &[PathBuf], now: Instant) {
         self.last = Some(now);
@@ -551,6 +609,34 @@ mod tests {
     use WheelKind::{Convert, Tools};
 
     const ALL: [WheelKind; 2] = [Convert, Tools];
+
+    #[test]
+    fn interleaved_workflow_launches_stay_separate_and_never_open_partial_sets() {
+        use crate::autostart::{target_ext, workflow_part};
+        let mut arrivals = Arrivals::default();
+        let now = Instant::now();
+        let part = |id: u128, i: usize| {
+            let target = format!("workflows-{id:032x}-{i}-2");
+            workflow_part(&target_ext(&target).unwrap()).unwrap()
+        };
+        let a = PathBuf::from("a.png");
+        let b = PathBuf::from("b.jpg");
+        for id in [1, 2] {
+            assert_eq!(
+                arrivals.workflow_files(part(id, 1), vec![b.clone()], now),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            arrivals.workflow_files(part(1, 0), vec![a.clone()], now),
+            Ok(Some(vec![a, b]))
+        );
+        assert!(arrivals.next_wake(now).is_some());
+        assert!(arrivals.expire_workflows(now + Duration::from_secs(61)));
+        assert!(arrivals.next_wake(now).is_none());
+        assert!(target_ext("workflows-00000000000000000000000000000000-2-2").is_none());
+        assert!(target_ext("workflows-00000000000000000000000000000000-0-99999").is_none());
+    }
 
     #[test]
     fn a_plain_row_offers_its_wheels_and_remove() {

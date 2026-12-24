@@ -36,6 +36,19 @@ fn docx_to_pdf() {
 }
 
 #[test]
+fn docx_to_pdf_under_deep_work_folders() {
+    let (dir, input) = stage(&sample_for("docx"));
+    let original = fs::read(&input).unwrap();
+    let root = dir.path().join("nested/".repeat(14));
+    let mut opts = options(&dir);
+    opts.temp_root = Some(root.clone());
+    let out = Kiln::new().convert(&input, "pdf", &opts).unwrap();
+    assert_output(&out, "pdf");
+    assert_eq!(fs::read(input).unwrap(), original);
+    assert!(fs::read_dir(root).unwrap().next().is_none());
+}
+
+#[test]
 fn legacy_word_becomes_docx_with_its_table() {
     let (dir, input) = stage(&sample_for("doc"));
     let out = Kiln::new().convert(&input, "docx", &options(&dir)).unwrap();

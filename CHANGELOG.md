@@ -30,6 +30,15 @@ All notable changes to Kiln are listed here. The format follows
 - Tooltips, text selections, editing menus and startup notices follow the
   active theme. **Windows text options…** opens the full system text menu.
 
+### Fixed
+
+- Keep large Explorer workflow selections together under one size limit.
+- Recheck queued folder arrivals and skip files that moved or changed.
+  Keep saved results out of retries even if Windows cannot identify them.
+- Preserve each file’s destination when retrying a workflow across folders.
+- Allow changes to capitalization when renaming a saved workflow.
+- Try another short temporary folder when LibreOffice cannot use the first.
+
 ## [0.1.0] - 2026-12-15
 
 The first version.

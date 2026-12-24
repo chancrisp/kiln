@@ -120,8 +120,9 @@ pub(super) unsafe fn background(h: HWND, dc: HDC, p: FluentPalette) {
         fill(dc, rect(0, y, r.right, r.bottom), p.base);
         fill(dc, rect(0, y, r.right, y + 1), p.divider.over(p.base));
     }
+    // The two options apply to Save to and Watch folder. Keep Fit separate.
     if let Some(c) = bounds(h, 115) {
-        let y = c.top - px(h, 11);
+        let y = bounds(h, 118).map_or(c.bottom + px(h, 6), |fit| (c.bottom + fit.top) / 2);
         fill(
             dc,
             rect(c.left, y, r.right - c.left, y + 1),

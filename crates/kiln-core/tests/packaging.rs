@@ -371,10 +371,10 @@ fn the_package_script_builds_and_stages_the_mp3_encoder() {
     ] {
         assert!(text.contains(needle), "package.ps1 never mentions {needle}");
     }
-    // It is signed like the executables, by the release workflow's first
-    // signing round.
+    // SignPath signs the two Kiln executables only.
     let files = read(SIGNPATH_FILES);
-    for name in ["kiln-app.exe", "kiln.exe", "lame_enc.dll"] {
+    assert!(!files.contains(r#"<pe-file path="lame_enc.dll""#));
+    for name in ["kiln-app.exe", "kiln.exe"] {
         assert!(
             files.contains(&format!(r#"<pe-file path="{name}""#)),
             "kiln-files.xml doesn't sign {name}"
@@ -1553,6 +1553,12 @@ fn a_release_is_signed_in_ci_and_every_file_is_checked() {
     // The checks are skipped only when nothing is signed, which a tag
     // refuses; a test certificate is allowed only off a tag.
     assert_eq!(package.matches("if: env.SIGNING != ''").count(), 2);
+    assert_eq!(
+        package
+            .matches("SignPathUpstreamLame = $env:SIGNING -eq 'signpath'")
+            .count(),
+        2
+    );
     assert!(package.contains("TEST_CERT: ${{ !startsWith(github.ref, 'refs/tags/') }}"));
     // A tag is signed with the release policy, anything else with the test
     // one, and both rounds wait long enough for a person to approve.
