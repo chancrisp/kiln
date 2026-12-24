@@ -4757,6 +4757,155 @@ fn a_winget_console_that_didnt_start_says_so_on_the_helpers_card() {
     );
 }
 
+fn an_installer() -> crate::update::Installer {
+    crate::update::Installer {
+        version: "9.9.9".into(),
+        name: "Kiln-9.9.9-x64-Setup.exe".into(),
+        url: "https://github.com/chancrisp/kiln/releases/download/v9.9.9/Kiln-9.9.9-x64-Setup.exe"
+            .into(),
+        size: 50_000_000,
+        sha256: [7; 32],
+    }
+}
+
+/// Settings open with the update at `state`, prompts answered `button` and
+/// the update's threads recorded, never started.
+fn updating(state: UpdateState, button: PromptButton) -> Rig {
+    let rig = Rig::new();
+    script::answer_with(move |_, effect| match effect {
+        Effect::Ask { .. } => Reply::Button(button),
+        Effect::Update { .. } | Effect::OpenReleases { .. } => Reply::Ok(true),
+        other => panic!("unexpected {}", other.name()),
+    });
+    rig.app(|app| {
+        app.open_settings();
+        app.update = state;
+    });
+    rig
+}
+
+/// Press the version card's button: what ran.
+fn press_update(rig: &Rig) -> Vec<&'static str> {
+    rig.app(|app| app.activate(Control::CheckUpdates, settings_page::Set::Press));
+    run_effects(rig.hwnd, rig.cell());
+    script::ran()
+}
+
+fn a_download() -> crate::update::Download {
+    crate::update::Download {
+        installer: an_installer(),
+        path: PathBuf::from(r"C:\nowhere\Kiln-9.9.9-x64-Setup.exe"),
+    }
+}
+
+#[test]
+fn an_update_downloads_only_after_a_yes_and_can_be_cancelled() {
+    use updates::News;
+    let offered = UpdateState::Offered(an_installer());
+    let rig = updating(offered.clone(), PromptButton::Cancel);
+    assert_eq!(press_update(&rig), ["ask"]);
+    assert_eq!(rig.app(|app| app.update.clone()), offered);
+    drop(rig);
+
+    let rig = updating(offered.clone(), PromptButton::Download);
+    assert_eq!(press_update(&rig), ["ask", "download update"]);
+    let (id, cancel) = rig.app(|app| (app.update_id, app.update_cancel.clone()));
+    rig.app(|app| app.on_update(News::Got(id, 45)));
+    assert_eq!(
+        rig.app(|app| app.update.clone()),
+        UpdateState::Downloading(an_installer(), 45)
+    );
+    // The same button cancels, and what the thread says after is dropped.
+    assert!(press_update(&rig).is_empty());
+    assert!(cancel.load(Ordering::Relaxed));
+    rig.app(|app| app.on_update(News::Downloaded(id, None)));
+    assert_eq!(rig.app(|app| app.update.clone()), offered);
+    // A second download isn't taken for the first.
+    assert_eq!(press_update(&rig), ["ask", "download update"]);
+    rig.app(|app| app.on_update(News::Downloaded(id, Some("old.exe".into()))));
+    assert_eq!(
+        rig.app(|app| app.update.clone()),
+        UpdateState::Downloading(an_installer(), 0)
+    );
+    let path = a_download().path;
+    rig.app(|app| app.on_update(News::Downloaded(id + 1, Some(path))));
+    assert_eq!(
+        rig.app(|app| app.update.clone()),
+        UpdateState::Ready(a_download(), Wait::Press)
+    );
+    assert!(script::ran().is_empty(), "nothing opens by itself");
+}
+
+#[test]
+fn the_installer_opens_only_after_a_yes_and_kiln_stays_open() {
+    use updates::{News, Opened};
+    let ready = UpdateState::Ready(a_download(), Wait::Press);
+    let rig = updating(ready.clone(), PromptButton::Cancel);
+    assert_eq!(press_update(&rig), ["ask"]);
+    assert_eq!(rig.app(|app| app.update.clone()), ready);
+    drop(rig);
+
+    let rig = updating(ready.clone(), PromptButton::Install);
+    assert_eq!(press_update(&rig), ["ask", "open installer"]);
+    // A press meanwhile opens no second one.
+    assert!(press_update(&rig).is_empty());
+    rig.app(|app| app.on_update(News::Opened(Opened::Declined)));
+    assert_eq!(rig.app(|app| app.update.clone()), ready);
+    assert_eq!(press_update(&rig), ["ask", "open installer"]);
+    rig.app(|app| app.on_update(News::Opened(Opened::Yes)));
+    assert_eq!(
+        rig.app(|app| (app.update.clone(), app.destroyed)),
+        (UpdateState::Ready(a_download(), Wait::Close), false)
+    );
+}
+
+#[test]
+fn the_installer_waits_for_kilns_own_work() {
+    let rig = updating(
+        UpdateState::Ready(a_download(), Wait::Press),
+        PromptButton::Install,
+    );
+    let waiting = UpdateState::Ready(a_download(), Wait::Work);
+    let copy = PathBuf::from(r"C:\nowhere\a.webp");
+    rig.app(|app| app.copying.insert(copy.clone(), 0.5));
+    assert!(press_update(&rig).is_empty(), "not even asked");
+    assert_eq!(rig.app(|app| app.update.clone()), waiting);
+    // Work that started while the prompt was up stops it too.
+    rig.app(|app| app.open_installer(a_download()));
+    run_effects(rig.hwnd, rig.cell());
+    assert!(script::ran().is_empty());
+    assert_eq!(rig.app(|app| app.update.clone()), waiting);
+    rig.app(|app| app.copying.clear());
+    assert_eq!(press_update(&rig), ["ask", "open installer"]);
+}
+
+#[test]
+fn an_update_kiln_cant_get_falls_back_to_the_releases_page() {
+    use updates::{News, Opened};
+    let rig = updating(
+        UpdateState::Downloading(an_installer(), 5),
+        PromptButton::Cancel,
+    );
+    let id = rig.app(|app| app.update_id);
+    rig.app(|app| app.on_update(News::Downloaded(id, None)));
+    let (state, alert) = rig.app(|app| (app.update.clone(), app.update.alert()));
+    assert_eq!(state, UpdateState::Manual(updates::NO_DOWNLOAD.into()));
+    assert!(alert);
+    assert_eq!(press_update(&rig), ["open releases page"]);
+    script::answer_with(|_, _| Reply::Ok(false));
+    rig.app(|app| app.update = UpdateState::Available("9.9.9".into()));
+    assert_eq!(press_update(&rig), ["open releases page"]);
+    assert!(rig.app(|app| app.update.alert()));
+    script::answer_with(|_, _| Reply::Ok(true));
+    assert_eq!(press_update(&rig), ["open releases page"]);
+    assert_eq!(rig.app(|app| app.update.clone()), UpdateState::Idle);
+    rig.app(|app| {
+        app.update = UpdateState::Opening(a_download());
+        app.on_update(News::Opened(Opened::Changed));
+    });
+    assert_eq!(press_update(&rig), ["open releases page"]);
+}
+
 #[test]
 fn the_drag_wheel_toggle_turns_kilns_start_up_entry_on_and_off() {
     use settings_page::Set;

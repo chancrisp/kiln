@@ -74,9 +74,9 @@ Also:
   `--sandbox`.
 - Never overwrite a file. Claim output names with `create_new`, as
   `kiln_core::output` does.
-- Converting makes no network calls. The one exception is the update
-  check in `crates/kiln-app/src/win/updates.rs`, which runs only when the user
-  presses Check for updates.
+- Converting makes no network calls. Keep the GitHub check and installer
+  download in `crates/kiln-app/src/win/updates.rs` user-initiated. Ask
+  separately before downloading and before opening the verified file.
 - User-facing text follows the voice rules: calm, specific, no
   exclamation marks, and "convert" rather than "fire".
 
@@ -147,17 +147,25 @@ docs/readme        the README's pictures
 
 ## Making a release
 
-Pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`. It runs
+Pushing a tag such as `v0.2.1` runs `.github/workflows/release.yml`. It runs
 CI's checks, checks the tag is `v` and the version in `Cargo.toml`, and builds
 the MSI, the portable ZIP, Kiln's source ZIP, FFmpeg's source ZIP, the
 symbols ZIP and `SHA256SUMS.txt`. The workflow attaches these files to a draft
 release for a maintainer to review and publish. A manual run keeps the files
 as workflow artifacts without creating a release.
 
+Unsigned stable builds also wrap the MSI in `Kiln-<version>-x64-Setup.exe`.
+The updater requires that exact asset name and GitHub's SHA-256 digest.
+The read-only build job compiles the WPF interface with the Windows .NET
+Framework compiler and the pinned WiX 5.0.2 API. To check the UI without
+installing anything, run `./packaging/setup/build.ps1 -Version 0.2.1 -TestUI -Destination dist/screens`.
+For local uncommitted packages, run `./packaging/package.ps1 -LocalSnapshot -OutputDirectory dist/test1`
+with a fresh directory. CI always packages the committed sources.
+
 For signed releases, the workflow signs the programs and MSI and verifies
 the signatures. An unsigned release requires an exact tag match in
 `KILN_UNSIGNED_RELEASE`. See [Signing Kiln's releases](packaging/SIGNING.md)
-for the v0.2.0 exception.
+for the single-tag exception.
 
 Once the release is published, `packaging\winget.ps1 -Dist <folder>` reads the
 MSI's SHA-256 from that folder's `SHA256SUMS.txt` and writes the winget

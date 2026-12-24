@@ -1,7 +1,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-  Build Kiln's release binaries, then the MSI, the portable ZIP, the source
+  Build Kiln's release binaries, then Setup, the MSI, the portable ZIP, the source
   ZIPs, the symbols ZIP and SHA256SUMS.txt.
 
 .DESCRIPTION
@@ -12,6 +12,7 @@
     -Pack   Makes the packages from dist\stage:
               dist\Kiln-<version>-x64-portable.zip
               dist\Kiln-<version>-x64.msi           (not with -SkipMsi)
+              dist\Kiln-<version>-x64-Setup.exe     (unsigned stable builds)
               dist\Kiln-<version>-source.zip        (Kiln's source at HEAD)
               dist\Kiln-<version>-ffmpeg-source.zip (not with -WithoutFfmpeg)
               dist\Kiln-<version>-symbols.zip       (the programs' PDBs)
@@ -49,7 +50,11 @@
   for the MSI with its UI and Util extensions:
     dotnet tool install --global wix --version 5.0.2
     wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
-  With -SkipMsi no MSI is made.
+  With -SkipMsi no MSI or Setup is made. Setup uses the Windows .NET
+  Framework compiler and a hash-pinned WiX API from NuGet (-ApiArchive
+  accepts the same archive offline). Use a fresh -OutputDirectory for
+  each build. -LocalSnapshot includes working copies of tracked files
+  and the setup sources for a local test, never a CI release.
 #>
 [CmdletBinding()]
 param(
@@ -57,6 +62,11 @@ param(
     [switch]$Pack,
     [switch]$Sums,
     [switch]$SkipMsi,
+    [switch]$SkipSetup,
+    [switch]$LocalSnapshot,
+    [string]$ApiArchive,
+    [string]$WixSource,
+    [string]$OutputDirectory,
     [switch]$WithoutFfmpeg
 )
 
@@ -73,11 +83,31 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' |
 $numeric = $version -replace '-.*$', ''
 Write-Host "Packaging Kiln $version"
 
-$dist = Join-Path $root 'dist'
+$dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $root 'dist' }
+if ($LocalSnapshot -and $env:CI) { throw 'CI requires the committed source tree.' }
+$withSetup = !$SkipMsi -and !$SkipSetup -and !$env:SIGNING -and ($version -eq $numeric)
+$setupDir = Join-Path $dist 'setup'
+$setup = Join-Path $dist "Kiln-$version-x64-Setup.exe"
 $stageDir = Join-Path $dist 'stage'
 $ffmpegStaged = Join-Path $root 'packaging\ffmpeg\staged'
 
 if ($Stage) {
+    foreach ($folder in 'stage', 'symbols', 'setup') {
+        if (Test-Path (Join-Path $dist $folder)) { throw "Choose a fresh -OutputDirectory. $dist already contains $folder." }
+    }
+    if ($withSetup) {
+        & "$PSScriptRoot\setup\build.ps1" -Version $numeric -Destination $setupDir -ApiArchive $ApiArchive
+        # Include the source of Burn and the managed/native API with Kiln's.
+        $wixZip = Join-Path $setupDir 'wix-5.0.2-source.zip'
+        if ($WixSource) {
+            Copy-Item -LiteralPath $WixSource -Destination $wixZip
+        } else {
+            Invoke-WebRequest 'https://codeload.github.com/wixtoolset/wix/zip/aa65968c419420d32e3e1b647aea0082f5ca5b78' -OutFile $wixZip
+        }
+        if ((Get-FileHash -LiteralPath $wixZip -Algorithm SHA256).Hash -ne 'AC593BF21864D9AD4B44720A702DAE3651A51D199CFD5AEE080AAA1286AB72F1') {
+            throw 'Unexpected WiX 5.0.2 source archive.'
+        }
+    }
     # FFmpeg is checked before anything is built: an LGPL build only, with
     # its notices and source.
     if (-not $WithoutFfmpeg) {
@@ -146,10 +176,8 @@ if ($Stage) {
     if ($LASTEXITCODE -ne 0 -or -not $target) { throw "cargo metadata failed." }
     $release = Join-Path $target 'release'
 
-    Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $stageDir | Out-Null
     $symbols = Join-Path $dist 'symbols'
-    Remove-Item -Recurse -Force $symbols -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $symbols | Out-Null
 
     Copy-Item (Join-Path $release 'kiln-app.exe'), (Join-Path $release 'kiln.exe'), (Join-Path $release 'lame_enc.dll') $stageDir
@@ -178,6 +206,9 @@ if ($Stage) {
 }
 
 if ($Pack) {
+    if ((Test-Path "$dist\Kiln-$version-*") -or (Test-Path "$dist\portable") -or (Test-Path "$dist\source")) {
+        throw "Packages already exist in $dist. Use a fresh -OutputDirectory."
+    }
     if (-not (Test-Path (Join-Path $stageDir 'kiln-app.exe'))) {
         throw "Nothing is staged in $stageDir. Run with -Stage first."
     }
@@ -187,12 +218,10 @@ if ($Pack) {
     }
 
     $zip = Join-Path $dist "Kiln-$version-x64-portable.zip"
-    Remove-Item -Force $zip -ErrorAction SilentlyContinue
     # Everything inside one folder, Kiln-<version>: unzipped with "Extract
     # here" into a folder such as Downloads, the programs still sit apart
     # from whatever else is there.
     $portRoot = Join-Path $dist 'portable'
-    Remove-Item -Recurse -Force $portRoot -ErrorAction SilentlyContinue
     $portDir = Join-Path $portRoot "Kiln-$version"
     New-Item -ItemType Directory -Force $portDir | Out-Null
     # The icon and License.rtf are the MSI's; the ZIP has LICENSE itself.
@@ -208,20 +237,32 @@ if ($Pack) {
     $source = Join-Path $dist "Kiln-$version-source.zip"
     $sourceRoot = Join-Path $dist 'source'
     $sourceDir = Join-Path $sourceRoot "kiln-$version"
-    Remove-Item -Force $source -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force $sourceRoot -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $sourceDir | Out-Null
-    $tree = Join-Path $sourceRoot 'tree.tar'
-    git archive --format=tar -o $tree HEAD
-    if ($LASTEXITCODE -ne 0) { throw "git archive failed." }
-    tar -xf $tree -C $sourceDir
-    if ($LASTEXITCODE -ne 0) { throw "Unpacking the source tree failed." }
-    Remove-Item -Force $tree
+    if ($LocalSnapshot) {
+        $files = git -c core.quotePath=false ls-files
+        if ($LASTEXITCODE) { throw 'Could not list project sources.' }
+        $files += Get-ChildItem "$PSScriptRoot\setup" -File | Where-Object Extension -in '.cs','.ps1','.xaml','.wxs','.txt' |
+            ForEach-Object { "packaging/setup/$($_.Name)" }
+        foreach ($file in ($files | Sort-Object -Unique)) {
+            $to = Join-Path $sourceDir $file
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+            [IO.File]::Copy((Join-Path $root $file), $to)
+        }
+    } else {
+        $tree = Join-Path $sourceRoot 'tree.tar'
+        git archive --format=tar -o $tree HEAD
+        if ($LASTEXITCODE -ne 0) { throw "git archive failed." }
+        tar -xf $tree -C $sourceDir
+        if ($LASTEXITCODE -ne 0) { throw "Unpacking the source tree failed." }
+    }
     $crates = Join-Path $sourceDir 'third-party\crates'
     # cargo vendor prints the lines .cargo\config.toml needs; its progress goes
     # to stderr.
     $vendorNote = cargo vendor --locked --versioned-dirs $crates
     if ($LASTEXITCODE -ne 0) { throw "cargo vendor failed." }
+    if ($withSetup) {
+        Copy-Item -LiteralPath "$setupDir\wix-5.0.2-source.zip" -Destination "$sourceDir\third-party"
+    }
     $offline = @(
         "third-party\crates holds the source of every crate Kiln $version is built"
         "with, exactly as Cargo.lock names them, LAME 3.100's among them"
@@ -236,8 +277,7 @@ if ($Pack) {
     })
     [IO.File]::WriteAllText((Join-Path $sourceDir 'third-party\README.txt'), (($offline -join "`r`n") + "`r`n"))
     # Some crates carry file times before 1980, which a ZIP stores as 1980.
-    Compress-Archive -Path $sourceDir -DestinationPath $source -WarningAction SilentlyContinue
-    Remove-Item -Recurse -Force $sourceRoot
+    [IO.Compression.ZipFile]::CreateFromDirectory($sourceDir, $source, [IO.Compression.CompressionLevel]::Optimal, $true)
     Write-Host "Wrote $source"
 
     # FFmpeg's source, every source its build fetched with the scripts that
@@ -258,7 +298,6 @@ if ($Pack) {
     }
 
     $symbolsZip = Join-Path $dist "Kiln-$version-symbols.zip"
-    Remove-Item -Force $symbolsZip -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $dist 'symbols\*.pdb') -DestinationPath $symbolsZip
     Write-Host "Wrote $symbolsZip"
 
@@ -267,13 +306,19 @@ if ($Pack) {
         wix build packaging\kiln.wxs packaging\open-with-types.wxs packaging\convert-menu.wxs -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -arch x64 -d "Version=$numeric" -d "StageDir=$stageDir" @wixDefines -o $msi
         if ($LASTEXITCODE -ne 0) { throw "wix build failed." }
         Write-Host "Wrote $msi"
+        if ($withSetup) {
+            & "$PSScriptRoot\setup\bundle.ps1" -Version $numeric -Installer $msi -UI $setupDir -Output $setup
+        }
     }
 }
 
 if ($Sums) {
     # One line per package, as sha256sum writes them: the hash, two spaces
     # and the file name.
-    $packages = @(Get-ChildItem $dist -File | Where-Object { $_.Name -like "Kiln-$version-*" -and $_.Extension -in '.msi', '.zip' } | Sort-Object Name)
+    if ($env:SIGNING -and (Test-Path $setup)) { throw 'Setup has no signing pipeline yet.' }
+    $packages = @(Get-ChildItem $dist -File | Where-Object {
+        ($_.Name -like "Kiln-$version-*" -and $_.Extension -in '.msi', '.zip') -or $_.FullName -eq $setup
+    } | Sort-Object Name)
     if ($packages.Count -eq 0) { throw "No packages of Kiln $version in $dist." }
     $lines = foreach ($p in $packages) {
         '{0}  {1}' -f (Get-FileHash $p.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $p.Name

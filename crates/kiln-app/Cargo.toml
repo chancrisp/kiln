@@ -22,9 +22,11 @@ test-hooks = ["kiln-core/test-hooks"]
 kiln-core.workspace = true
 kiln-media.workspace = true
 serde.workspace = true
+serde_json = "1"
 toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10"
 windows-core = "0.62"
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
@@ -51,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Storage_Packaging_Appx",
     "Win32_Storage_Xps",
+    "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",

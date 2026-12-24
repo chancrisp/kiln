@@ -316,7 +316,7 @@ impl Engine {
 
     /// The helper's official download page, which Get it opens in the
     /// browser. These three are the only addresses Kiln ever opens for a
-    /// helper; Kiln itself never downloads anything. FFmpeg comes with
+    /// helper; Kiln never downloads a helper itself. FFmpeg comes with
     /// Kiln, so it has none: Kiln never sends anyone to ffmpeg.org.
     pub fn download_page(self) -> Option<&'static str> {
         match self {
@@ -765,6 +765,12 @@ pub fn winget_console_args(winget: &Path, id: &str) -> std::ffi::OsString {
 /// written, if LOCALAPPDATA is set.
 pub fn logs_dir() -> Option<PathBuf> {
     logs_dir_in(std::env::var_os("LOCALAPPDATA"))
+}
+
+/// `%LOCALAPPDATA%\Kiln\updates`, where a downloaded installer is kept, if
+/// LOCALAPPDATA is set.
+pub fn updates_dir() -> Option<PathBuf> {
+    kiln_local_in(std::env::var_os("LOCALAPPDATA"), "updates")
 }
 
 fn logs_dir_in(local: Option<std::ffi::OsString>) -> Option<PathBuf> {

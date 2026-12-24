@@ -41,18 +41,19 @@ original, with **Show in folder** on its row.
 
 ## Install
 
-- **Installer.** `Kiln-<version>-x64.msi` installs into Program Files, adds a Start menu entry and puts `kiln` on PATH. It also adds Kiln to Open with for the files it converts, and, for the account that installs it, to Send to.
+- **Kiln Setup.** Run `Kiln-<version>-x64-Setup.exe` to install or update Kiln. Setup follows your theme and shows elapsed time while Windows checks the installer.
+- **Standalone MSI.** Use `Kiln-<version>-x64.msi` for managed installations. Both installers add Kiln to Program Files, Start, PATH and Open with, plus Send to for the installing account.
 - **Portable.** Unzip `Kiln-<version>-x64-portable.zip` anywhere and run `kiln-app.exe`.
 
-**Kiln 0.2.0 is unsigned.** Windows SmartScreen may show a warning. Download the MSI or
-portable ZIP from [Kiln releases](https://github.com/chancrisp/kiln/releases).
+**Kiln 0.2.1 is unsigned.** Windows SmartScreen may show a warning. Download
+Setup, the MSI or the portable ZIP from [Kiln releases](https://github.com/chancrisp/kiln/releases).
 In PowerShell, open the download folder and run
-`Get-FileHash .\Kiln-0.2.0-x64.msi -Algorithm SHA256`. For the portable
-version, use the ZIP filename instead. Compare the hash with the matching
+`Get-FileHash .\Kiln-0.2.1-x64-Setup.exe -Algorithm SHA256`. For other
+downloads, substitute the filename. Compare the hash with the matching
 line in `SHA256SUMS.txt` on that release. If it differs, do not run the file.
 See the [code signing policy](docs/code-signing-policy.md).
 
-The MSI and the portable ZIP on the release page come with FFmpeg, an LGPL
+Both installers and the portable ZIP come with FFmpeg, an LGPL
 build in the `ffmpeg` folder beside Kiln. On a PC with nothing else
 installed, Kiln converts:
 
@@ -110,9 +111,20 @@ and VP9 through Microsoft's extensions:
 <details>
 <summary><b>Updates and uninstalling</b></summary>
 
-**Check for updates** in **Settings > About** asks GitHub for the latest
-release when you press it. [PRIVACY.md](PRIVACY.md) says what that request
-carries and what Kiln keeps on your PC.
+**Moving from 0.1.0 or 0.2.0** requires a manual download. Finish your
+conversions, quit Kiln from the tray if it's running there and run
+`Kiln-0.2.1-x64-Setup.exe`. Choose **Update Kiln**. You can keep the
+existing installation in place. Setup uses the same MSI and keeps your
+settings and saved workflows. For later upgrades, stick with Setup if
+you used it before. Managed installations can keep using the MSI.
+
+**Starting in 0.2.1**, choose **Settings > About > Check for updates**.
+If a newer release offers Setup, **Get the update** asks before downloading.
+Kiln checks the size and SHA-256 against GitHub's release information.
+**Install update** asks again before opening Setup. Finish any conversions
+and quit Kiln before continuing. Portable copies and releases without a
+verifiable installer use the release page. Microsoft Store copies update
+through the Store. See [PRIVACY.md](PRIVACY.md) for network and storage details.
 
 **Uninstalling** removes Kiln's programs, its Start menu entry, its start-up
 entry and its Open with and Send to entries. It keeps your settings in

@@ -22,7 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::a11y;
 use crate::previews::{Preview, PreviewKey};
-use crate::update::Reply;
 
 use super::float_wheel::FloatNote;
 use super::held::Opened;
@@ -41,8 +40,8 @@ pub(crate) enum Event {
     Workflows(super::workflows::Catalog),
     /// A job's news from the runner's thread.
     Job(JobNews),
-    /// The update check was answered.
-    Update(Reply),
+    /// The update check was answered, or its installer got further.
+    Update(super::updates::News),
     /// The options sheet's files have been read.
     Probed(Probed),
     /// The video sheet's graphics card encoders have been looked for.

@@ -6,6 +6,16 @@ All notable changes to Kiln are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
+### Added
+
+- Kiln Setup follows the app's theme and detects earlier MSI installs.
+  It shows elapsed time while Windows checks the installer and offers
+  repair and removal for installations managed by Setup.
+- In Settings > About, installed copies can download and verify a newer
+  Setup from GitHub. Downloading and opening it each require confirmation.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
@@ -98,5 +108,6 @@ The first version.
 The detailed log of how 0.1.0 was built is in
 [docs/development-log-0.1.0.md](docs/development-log-0.1.0.md).
 
+[0.2.1]: https://github.com/chancrisp/kiln/releases/tag/v0.2.1
 [0.2.0]: https://github.com/chancrisp/kiln/releases/tag/v0.2.0
 [0.1.0]: https://github.com/chancrisp/kiln/releases/tag/v0.1.0

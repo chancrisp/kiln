@@ -20,9 +20,8 @@ name: Release
 #             AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT and
 #             AZURE_CERTIFICATE_PROFILE.
 #   unset     Nothing is signed. Allowed for a dry run, and for the one tag
-#             the variable KILN_UNSIGNED_RELEASE names (v0.1.0: SignPath
-#             Foundation takes only projects that have released already).
-#             Any other tag stops.
+#             the variable KILN_UNSIGNED_RELEASE names. Any other tag stops.
+#             Clear the exception when the draft is built or abandoned.
 # FFmpeg's programs and DLLs are an upstream project's binaries. SignPath
 # Foundation's terms don't allow signing them, so they ship unsigned inside
 # the signed packages, and the check lists them apart.
@@ -95,7 +94,7 @@ jobs:
       contents: write
 
   build:
-    needs: [ci, ffmpeg]
+    needs: [ci, ffmpeg, version]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -134,7 +133,13 @@ jobs:
 
       - name: Build and stage
         shell: pwsh
-        run: ./packaging/package.ps1 -Stage
+        env:
+          SIGNING: ${{ vars.KILN_SIGNING }}
+        run: |
+          ./packaging/package.ps1 -Stage
+          if (Test-Path dist/setup) {
+            ./packaging/setup/build.ps1 -Version '${{ needs.version.outputs.numeric }}' -TestUI -Destination "$env:RUNNER_TEMP/setup-tests"
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -142,6 +147,7 @@ jobs:
           path: |
             dist/stage/
             dist/symbols/
+            dist/setup/
 
   package:
     needs: [version, build]
@@ -352,6 +358,7 @@ jobs:
           name: kiln-packages
           path: |
             dist/*.msi
+            dist/*-x64-Setup.exe
             dist/*.zip
             dist/SHA256SUMS.txt
 
@@ -362,11 +369,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = @(Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.zip' -or $_.Name -eq 'SHA256SUMS.txt' }).FullName
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $files = @(Get-ChildItem dist -File | Where-Object {
+            $_.Extension -in '.msi', '.zip' -or $_.Name -eq 'SHA256SUMS.txt' -or
+              (!$env:SIGNING -and $_.Name -eq "Kiln-$version-x64-Setup.exe")
+          }).FullName
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $signed = if ($env:SIGNING -eq 'signpath') { 'Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). The installer and Kiln executables are signed. FFmpeg and LAME are upstream components.' } elseif ($env:SIGNING) { 'The installer and Kiln executables are signed.' } else { 'This release is unsigned. Windows SmartScreen may show a warning. Check the download source and file hash before running it.' }
-          (Get-Content packaging/release-notes.md -Raw).Replace('VERSION', $version).Replace('SIGNED_LINE', $signed) | Set-Content $notes
+          $setup = if (Test-Path "dist/Kiln-$version-x64-Setup.exe") {
+            "- **Kiln-$version-x64-Setup.exe** follows your Kiln theme and detects older MSI installations. Choose **Update Kiln** to upgrade."
+          } else { '' }
+          (Get-Content packaging/release-notes.md -Raw).Replace('VERSION', $version).Replace('SIGNED_LINE', $signed).Replace('SETUP_LINE', $setup) | Set-Content $notes
           $pre = if ($version -match '-') { @('--prerelease') } else { @() }
           gh release create $env:GITHUB_REF_NAME -R $env:GITHUB_REPOSITORY --draft --verify-tag --title "Kiln $version" --notes-file $notes @pre @files
           if ($LASTEXITCODE -ne 0) { throw "Couldn't create the draft release." }

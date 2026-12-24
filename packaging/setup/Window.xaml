@@ -1,0 +1,132 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Kiln Setup" Width="564" SizeToContent="Height" WindowStartupLocation="CenterScreen"
+        WindowStyle="None" ResizeMode="NoResize" Background="{DynamicResource Ground}"
+        FontFamily="Segoe UI" FontSize="14" Foreground="{DynamicResource Ink}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <WindowChrome.WindowChrome>
+    <WindowChrome CaptionHeight="40" ResizeBorderThickness="0" GlassFrameThickness="0"
+                  CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </WindowChrome.WindowChrome>
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="{DynamicResource Panel}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
+      <Setter Property="MinHeight" Value="38"/>
+      <Setter Property="Padding" Value="20,8"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Body" CornerRadius="6" Background="{TemplateBinding Background}"
+                    BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}">
+              <Grid>
+                <Border x:Name="Hot" CornerRadius="5" Background="{TemplateBinding Foreground}" Opacity="0"/>
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Margin="{TemplateBinding Padding}" RecognizesAccessKey="True"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hot" Property="Opacity" Value=".08"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hot" Property="Opacity" Value=".18"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Body" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Body" Property="Opacity" Value=".52"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border BorderThickness="1" BorderBrush="{DynamicResource Stroke}">
+    <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid Height="42">
+        <TextBlock Text="Kiln Setup" FontSize="13" VerticalAlignment="Center" Margin="17,0" Foreground="{DynamicResource Secondary}"/>
+        <Button x:Name="Dismiss" HorizontalAlignment="Right" Width="46" Padding="0" Background="Transparent"
+                BorderBrush="Transparent" AutomationProperties.Name="Close" ToolTip="Close"
+                WindowChrome.IsHitTestVisibleInChrome="True">
+          <Path Data="M0,0 L11,11 M0,11 L11,0" Stroke="{DynamicResource Ink}" StrokeThickness="1.2"/>
+        </Button>
+      </Grid>
+      <StackPanel Grid.Row="1" Margin="32,18,32,25">
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,23">
+          <Border Background="{DynamicResource Accent}" Width="58" Height="58" CornerRadius="13">
+            <Viewbox Width="44" Height="44">
+              <Canvas Width="22" Height="24">
+              <!-- Kiln's flame K, from kiln-app/src/icons.rs. -->
+              <Path Fill="{DynamicResource OnAccent}" Data="M4.71 20.75 L4.71 7.62 C4.71 6.38 5.33 5.75 6.58 5.75 C7.83 5.75 8.46 6.38 8.46 7.62 L8.46 11.58 C9.71 11.58 10.96 10.75 11.79 9.5 C13.04 7.83 13.46 5.33 14.29 3.25 C19.29 7.0 16.38 12.0 11.38 14.08 L16.79 20.75 L13.04 20.75 L9.71 16.58 L8.46 17.83 L8.46 20.75 Z"/>
+              </Canvas>
+            </Viewbox>
+          </Border>
+          <TextBlock Text="Kiln" FontFamily="Bahnschrift, Segoe UI" FontSize="38" FontWeight="SemiBold"
+                     VerticalAlignment="Center" Margin="15,0,0,0"/>
+          <TextBlock x:Name="Version" FontSize="18" VerticalAlignment="Center" Margin="11,6,0,0"
+                     Foreground="{DynamicResource Secondary}"/>
+        </StackPanel>
+        <TextBlock x:Name="Heading" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock x:Name="Detail" Margin="0,7,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Secondary}" LineHeight="21"/>
+        <Border x:Name="Location" CornerRadius="8" Margin="0,21,0,0" Padding="15,13"
+                Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
+          <DockPanel>
+            <Path Data="M1,6 L1,4 Q1,2 3,2 L9,2 L12,5 L21,5 Q23,5 23,7 V18 Q23,20 21,20 H3 Q1,20 1,18 Z M1,8 H23"
+                  VerticalAlignment="Center" Stroke="{DynamicResource Ink}" StrokeLineJoin="Round" StrokeThickness="1.45" Margin="0,0,14,0"/>
+            <TextBlock x:Name="Path" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          </DockPanel>
+        </Border>
+        <StackPanel x:Name="Meter" Margin="0,19,0,0" Visibility="Collapsed">
+          <DockPanel Margin="0,0,0,9">
+            <TextBlock x:Name="Percent" DockPanel.Dock="Right" FontWeight="SemiBold" Margin="12,0,0,0"
+                       Typography.NumeralAlignment="Tabular"/>
+            <TextBlock x:Name="Stage" Foreground="{DynamicResource Secondary}" TextWrapping="Wrap"/>
+          </DockPanel>
+          <ProgressBar x:Name="Progress" Height="6" Minimum="0" Maximum="100" AutomationProperties.Name="Setup progress">
+            <ProgressBar.Template>
+              <ControlTemplate TargetType="ProgressBar">
+                <Grid x:Name="PART_Track" ClipToBounds="True">
+                  <Border Background="{DynamicResource Secondary}" Opacity=".26" CornerRadius="3"/>
+                  <Border x:Name="PART_Indicator" Background="{DynamicResource Accent}" CornerRadius="3" HorizontalAlignment="Left"/>
+                  <Viewbox x:Name="Activity" Visibility="Collapsed" Stretch="Fill">
+                    <Grid Width="500" Height="6">
+                      <Border x:Name="Runner" Width="115" HorizontalAlignment="Left" CornerRadius="3"
+                              Background="{DynamicResource Accent}">
+                        <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+                      </Border>
+                    </Grid>
+                  </Viewbox>
+                </Grid>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsIndeterminate" Value="True">
+                    <Setter TargetName="PART_Indicator" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="Activity" Property="Visibility" Value="Visible"/>
+                    <Trigger.EnterActions>
+                      <BeginStoryboard Name="Moving">
+                        <Storyboard>
+                          <DoubleAnimation Storyboard.TargetName="Runner"
+                            Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                            From="0" To="385" Duration="0:0:1.45" AutoReverse="True" RepeatBehavior="Forever"
+                            AccelerationRatio=".28" DecelerationRatio=".28"/>
+                        </Storyboard>
+                      </BeginStoryboard>
+                    </Trigger.EnterActions>
+                    <Trigger.ExitActions><RemoveStoryboard BeginStoryboardName="Moving"/></Trigger.ExitActions>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </ProgressBar.Template>
+          </ProgressBar>
+        </StackPanel>
+        <Button x:Name="Terms" Content="_License and notices" Padding="0,4" MinHeight="24" FontSize="13"
+                Background="Transparent" BorderBrush="Transparent" Foreground="{DynamicResource Secondary}"
+                HorizontalAlignment="Left" Margin="0,12,0,0"/>
+      </StackPanel>
+      <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Stroke}" Padding="30,18">
+        <DockPanel LastChildFill="False">
+          <Button x:Name="Remove" Content="_Uninstall" DockPanel.Dock="Left" Visibility="Collapsed"/>
+          <Button x:Name="Primary" DockPanel.Dock="Right" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" MinWidth="144"/>
+          <Button x:Name="Back" DockPanel.Dock="Right" MinWidth="98" Margin="0,0,10,0" Content="_Cancel"/>
+        </DockPanel>
+      </Border>
+    </Grid>
+  </Border>
+</Window>

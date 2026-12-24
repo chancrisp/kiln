@@ -4,7 +4,15 @@ Kiln converts files on your PC. It has no account, no analytics and no ads.
 
 ## What Kiln sends
 
-Kiln makes one kind of network request: **Check for updates** in Settings. Only when you choose it does Kiln ask GitHub (`api.github.com`) for the version of the latest release of `chancrisp/kiln`. The request carries what any HTTPS request does, such as your IP address, and the program name and version (`Kiln/0.1.0`). It carries nothing about your files or your PC. GitHub's privacy statement covers that request: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+Kiln is offline unless you ask it to update. It never checks, downloads or installs an update by itself. In Settings > About:
+
+1. **Check for updates** asks GitHub (`api.github.com`) for the latest release of `chancrisp/kiln`: its version, and its installer's name, size and SHA-256.
+2. **Get the update**, in a Kiln installed by its installer or MSI, asks you first, then downloads the installer from GitHub (`github.com`, which passes the download to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`). Kiln follows no other address. In a portable Kiln, or when the installer isn't available, it opens the release's page in your browser instead.
+3. **Install update** asks you again, then opens the downloaded installer. Kiln sends nothing. Windows may check the file with Microsoft Defender and SmartScreen, as it does for any download, under Microsoft's own terms.
+
+Each request carries what any HTTPS request does, such as your IP address, and the program name and version (`Kiln/0.2.1`). It carries nothing about your files or your PC. GitHub's privacy statement covers these requests: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+
+The Microsoft Store version has no update button; the Store updates it.
 
 **Install with winget**, in Settings > Helper apps, asks you first, then opens a console that runs Windows' `winget`. Winget downloads the helper app from its package source, under winget's own terms; Kiln sends nothing itself.
 
@@ -24,6 +32,7 @@ The helper apps Kiln can use (FFmpeg, Pandoc, LibreOffice and Calibre) run on yo
 | The log, `kiln.log` and `kiln.1.log`, 2 MB at most. A line can name a file or folder Kiln couldn't handle. | `%LOCALAPPDATA%\Kiln\logs` | No |
 | A crash report, `crash-<date>-<time>-<process id>.txt`, with the error, a backtrace and Kiln's version; the newest 10 are kept | `%LOCALAPPDATA%\Kiln\logs` | No |
 | Windows' crash dumps of Kiln, five at most (MSI installs only). A dump is a copy of part of Kiln's memory when it crashed, so it can hold names of files that were open. | `%LOCALAPPDATA%\Kiln\CrashDumps` | No |
+| An update's installer you chose to download. The next update check removes unused installers. | `%LOCALAPPDATA%\Kiln\updates` | No |
 | Work files during a conversion | `%TEMP%\Kiln` | Removed as each job ends |
 | Kiln's start-up entry, its Send to shortcut and its Open with entries | Windows' registry and your Send to folder | Yes, by the MSI's uninstall, for the account that runs it. A portable Kiln's start-up entry goes when the drag-wheel is turned off. |
 

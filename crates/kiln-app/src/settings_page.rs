@@ -6,11 +6,11 @@
 
 use kiln_core::{Limit, Preset};
 
-use crate::model::{Prompt, PromptButton};
+use crate::model::{human_size, Prompt, PromptButton};
 use crate::quality::{DefaultSetting, Value};
 use crate::settings::{self, Engine, EngineStatus, OfficeStatus, Settings, ThemeChoice};
 use crate::theme::Rgb;
-use crate::update::{UpdateState, CURRENT};
+use crate::update::{Installer, UpdateState, CURRENT};
 
 /// The page's sections, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -588,7 +588,7 @@ pub fn page(s: &Settings, facts: &Facts, open: [bool; 5], hooks_refused: bool) -
             glyph: None,
             label: format!("Kiln {CURRENT}"),
             note: (facts.update != UpdateState::Idle).then_some(update_note),
-            alert: matches!(facts.update, UpdateState::Failed(_)),
+            alert: facts.update.alert(),
             body: Body::Buttons(if facts.packaged {
                 Vec::new()
             } else {
@@ -654,6 +654,32 @@ pub fn winget_prompt(e: Engine) -> Option<Prompt> {
         ),
         buttons: vec![PromptButton::Install, PromptButton::Cancel],
     })
+}
+
+/// What Get the update asks before anything is downloaded.
+pub fn download_prompt(i: &Installer) -> Prompt {
+    Prompt {
+        heading: Some(format!("Download Kiln {}?", i.version)),
+        title: format!(
+            "Kiln downloads the installer ({}) from GitHub. It doesn't open until you choose Install update.",
+            human_size(i.size)
+        ),
+        buttons: vec![PromptButton::Download, PromptButton::Cancel],
+    }
+}
+
+/// What Install update asks before the installer is opened.
+pub fn install_prompt(i: &Installer, resident: bool) -> Prompt {
+    let quit = if resident {
+        "Before continuing, right-click Kiln in the system tray and choose Quit Kiln."
+    } else {
+        "Quit Kiln before continuing in Setup."
+    };
+    Prompt {
+        heading: Some(format!("Install Kiln {}?", i.version)),
+        title: format!("Windows may ask for permission. {quit}"),
+        buttons: vec![PromptButton::Install, PromptButton::Cancel],
+    }
 }
 
 /// A helper app's card: its purpose under its name, its status, and what

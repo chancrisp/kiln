@@ -1088,7 +1088,10 @@ fn the_ffmpeg_build_is_stored_once_and_reused_by_release_builds() {
     );
     assert!(ffmpeg.contains("contents: write"), "{ffmpeg}");
     let package = job(&release, "build");
-    assert!(package.contains("needs: [ci, ffmpeg]"), "{package}");
+    assert!(
+        package.contains("needs: [ci, ffmpeg, version]"),
+        "{package}"
+    );
     let download = package
         .find(&format!("gh release download {STORE_TAG} "))
         .expect("the release build doesn't fetch the stored FFmpeg");
@@ -1482,6 +1485,25 @@ fn the_msi_keeps_minidumps_of_kiln_on_the_pc() {
         (group..group_end).contains(&start),
         "CrashDumps is not in KilnFiles"
     );
+}
+
+#[test]
+fn setup_wraps_the_same_msi_and_matches_the_updater() {
+    let bundle = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/setup/Bundle.wxs"
+    ));
+    assert!(bundle.contains(r#"UpgradeCode="01a2a86b-c7c1-7d50-b554-8fceb413870f""#));
+    assert!(bundle.contains(r#"Id="KilnMsi" SourceFile="$(Installer)" Vital="yes" Visible="no""#));
+    let package = read(PACKAGE_SCRIPT);
+    assert!(package.contains("Kiln-$version-x64-Setup.exe"));
+    assert!(package.contains("-Installer $msi -UI $setupDir -Output $setup"));
+    assert!(package.contains("!$env:SIGNING -and ($version -eq $numeric)"));
+    assert!(package.contains("$_.FullName -eq $setup"));
+    let release = read(RELEASE_WORKFLOW);
+    assert!(job(&release, "build").contains("dist/setup/"));
+    assert!(job(&release, "package").contains("dist/*-x64-Setup.exe"));
+    assert!(release.contains(r#"!$env:SIGNING -and $_.Name -eq "Kiln-$version-x64-Setup.exe""#));
 }
 
 /// A release is signed in CI only, through SignPath or Azure Artifact

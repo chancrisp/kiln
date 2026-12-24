@@ -945,8 +945,10 @@ pub enum PromptButton {
     Stop(Leave),
     /// Add the files of a big folder after all.
     AddAll,
-    /// Run the winget install of a helper app.
+    /// Run the winget install of a helper app, or open Kiln's installer.
     Install,
+    /// Download Kiln's installer.
+    Download,
     Cancel,
 }
 
@@ -959,6 +961,7 @@ impl PromptButton {
             PromptButton::Stop(Leave::Remove) => "Remove from list",
             PromptButton::AddAll => "Add them all",
             PromptButton::Install => "Install",
+            PromptButton::Download => "Download",
 
             PromptButton::Cancel => "Cancel",
         }

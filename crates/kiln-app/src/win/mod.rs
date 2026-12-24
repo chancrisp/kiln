@@ -51,6 +51,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -101,7 +102,7 @@ use crate::settings_page;
 use crate::theme::fluent::FluentPalette;
 use crate::theme::{self};
 use crate::tune_sheet::{SheetKind, TuneField};
-use crate::update::UpdateState;
+use crate::update::{Download, Installer, UpdateState, Wait};
 use crate::ways_in::{self, MenuItem, RowState};
 use crate::wheel::{self, Action, Origin, Picked, Spot, Wheel, WheelKind};
 use cell::AppCell;
@@ -1020,6 +1021,10 @@ struct App {
     /// The footer's text, its results and alerts, and when they expire.
     status: Status,
     update: UpdateState,
+    /// The number of the latest download asked for, so news of one that
+    /// was cancelled is passed over, and the way to cancel it.
+    update_id: u64,
+    update_cancel: Arc<AtomicBool>,
     tracking_mouse: bool,
     /// The pointer is tracked leaving Windows' buttons on the title bar
     /// (`WM_NCMOUSELEAVE`).
@@ -2358,11 +2363,7 @@ impl App {
         match event {
             Event::Workflows(flows) => self.workflows_arrived(flows),
             Event::Job(news) => self.on_job_news(news),
-            Event::Update(reply) => {
-                self.update = UpdateState::from_reply(&reply);
-                self.settings_facts_changed();
-                self.invalidate();
-            }
+            Event::Update(news) => self.on_update(news),
             Event::Probed(p) => self.on_probed(p),
             // Only for the dialog it was asked for: one closed since, and
             // opened again with the same choices, waits for its own.
@@ -4570,23 +4571,158 @@ impl App {
         self.animate();
     }
 
-    /// The one network call, and only on request. Once a newer version
-    /// is known the same button opens its page instead.
+    /// The version card's button, which goes on from where the update is:
+    /// check, download, cancel, install. The network is asked only from
+    /// here, and the download and the installer only after a prompt.
     fn check_updates(&mut self) {
-        match self.update {
-            UpdateState::Checking => {}
-            UpdateState::Available(_) => self.effect(Effect::OpenReleases),
-            _ => {
+        match &self.update {
+            UpdateState::Checking | UpdateState::Opening(_) => {}
+            UpdateState::Available(_) | UpdateState::Manual(_) => {
+                self.effect(Effect::OpenReleases {
+                    then: Box::new(|app, opened| {
+                        if !opened {
+                            app.set_update(UpdateState::Manual(
+                                "Couldn't open the releases page.".into(),
+                            ));
+                        } else if matches!(app.update, UpdateState::Manual(_)) {
+                            app.set_update(UpdateState::Idle);
+                        }
+                    }),
+                });
+            }
+            UpdateState::Offered(i) => {
+                let i = i.clone();
+                self.ask(settings_page::download_prompt(&i), move |app, button| {
+                    if button == PromptButton::Download {
+                        app.download_update(i);
+                    }
+                });
+            }
+            UpdateState::Downloading(i, _) => {
+                self.update_cancel.store(true, Ordering::Relaxed);
+                self.update = UpdateState::Offered(i.clone());
+            }
+            UpdateState::Ready(d, _) => {
+                let d = d.clone();
+                if self.update_waits() {
+                    self.update = UpdateState::Ready(d, Wait::Work);
+                } else {
+                    let resident =
+                        tray::resident(self.prefs.settings.drag_wheel, self.hooks_refused);
+                    let prompt = settings_page::install_prompt(&d.installer, resident);
+                    self.ask(prompt, move |app, button| {
+                        if button == PromptButton::Install {
+                            app.open_installer(d);
+                        }
+                    });
+                }
+            }
+            UpdateState::Idle
+            | UpdateState::UpToDate
+            | UpdateState::NoReleases
+            | UpdateState::Failed(_) => {
                 self.update = UpdateState::Checking;
                 let wake = self.wake.clone();
                 let started = spawn_named("kiln-update-check", move || {
-                    wake.send(Event::Update(updates::fetch()));
+                    wake.send(Event::Update(updates::check()));
                 });
                 if started.is_none() {
                     self.update = UpdateState::Failed(THREAD_REFUSED.to_owned());
                 }
             }
         }
+        self.settings_facts_changed();
+        self.invalidate();
+    }
+
+    /// Whether Kiln is still making or saving files, which an installer
+    /// must not be opened over.
+    fn update_waits(&self) -> bool {
+        !running_of(&self.files, &self.mask(&Rows::All)).is_empty()
+            || !self.exports.is_empty()
+            || !self.copying.is_empty()
+            || self.leaving.is_some()
+            || self.workflow_state.rule_busy()
+    }
+
+    /// Download `i`, which the person agreed to.
+    fn download_update(&mut self, i: Installer) {
+        self.update_id += 1;
+        self.update_cancel = Arc::default();
+        self.update = UpdateState::Downloading(i.clone(), 0);
+        self.effect(Effect::Update {
+            work: Box::new(updates::Work::Download {
+                id: self.update_id,
+                installer: i,
+                cancel: self.update_cancel.clone(),
+                wake: self.wake.clone(),
+            }),
+            then: Box::new(|app, started| {
+                if !started {
+                    app.set_update(UpdateState::Manual(updates::NO_DOWNLOAD.to_owned()));
+                }
+            }),
+        });
+        self.settings_facts_changed();
+    }
+
+    /// Open the installer `d`, which the person agreed to, unless a
+    /// conversion started while the prompt was up. Kiln stays open.
+    fn open_installer(&mut self, d: Download) {
+        if self.update_waits() {
+            return self.set_update(UpdateState::Ready(d, Wait::Work));
+        }
+        self.update = UpdateState::Opening(d.clone());
+        self.effect(Effect::Update {
+            work: Box::new(updates::Work::Open {
+                download: d,
+                owner: self.hwnd.0 as usize,
+                wake: self.wake.clone(),
+            }),
+            then: Box::new(|app, started| {
+                if !started {
+                    app.set_update(UpdateState::Manual(updates::NO_OPEN.to_owned()));
+                }
+            }),
+        });
+        self.settings_facts_changed();
+    }
+
+    /// News from the update's threads. A cancelled download's is dropped.
+    fn on_update(&mut self, news: updates::News) {
+        use updates::{News, Opened};
+        let state = match (news, &self.update) {
+            (News::Checked(reply, installs), UpdateState::Checking) => {
+                UpdateState::from_reply(&reply, installs)
+            }
+            (News::Got(id, percent), UpdateState::Downloading(i, _)) if id == self.update_id => {
+                UpdateState::Downloading(i.clone(), percent)
+            }
+            (News::Downloaded(id, got), UpdateState::Downloading(i, _)) if id == self.update_id => {
+                match got {
+                    Some(path) => UpdateState::Ready(
+                        Download {
+                            installer: i.clone(),
+                            path,
+                        },
+                        Wait::Press,
+                    ),
+                    None => UpdateState::Manual(updates::NO_DOWNLOAD.to_owned()),
+                }
+            }
+            (News::Opened(opened), UpdateState::Opening(d)) => match opened {
+                Opened::Yes => UpdateState::Ready(d.clone(), Wait::Close),
+                Opened::Declined => UpdateState::Ready(d.clone(), Wait::Press),
+                Opened::Changed => UpdateState::Manual(updates::CHANGED.to_owned()),
+                Opened::No => UpdateState::Manual(updates::NO_OPEN.to_owned()),
+            },
+            _ => return,
+        };
+        self.set_update(state);
+    }
+
+    fn set_update(&mut self, state: UpdateState) {
+        self.update = state;
         self.settings_facts_changed();
         self.invalidate();
     }
@@ -4665,8 +4801,8 @@ impl App {
                 });
             }
             Control::Reset(e) => self.prefs.settings.engines.set(e, None),
-            // Only the helper's fixed official page. Kiln still never
-            // downloads anything itself.
+            // Only the helper's fixed official page. Kiln never downloads
+            // a helper itself.
             Control::Get(e) => {
                 return self.effect(Effect::OpenDownload {
                     engine: e,
@@ -8054,6 +8190,8 @@ fn new_app(hwnd: HWND, start: Start) -> Result<App> {
         tip_cache: None,
         status: Status::new(sticky),
         update: UpdateState::default(),
+        update_id: 0,
+        update_cancel: Arc::default(),
         tracking_mouse: false,
         tracking_nc: false,
         caption: titlebar::Caption::default(),

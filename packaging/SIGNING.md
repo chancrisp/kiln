@@ -10,11 +10,22 @@ The repository variable `KILN_SIGNING` chooses the service:
 | `azure` | Azure Artifact Signing (the fallback) | Chandler Crisp |
 | not set | Nothing is signed | — |
 
-## Unsigned release for v0.2.0
+## Kiln Setup
 
-For this tag only, leave `KILN_SIGNING` unset and set the repository variable
-`KILN_UNSIGNED_RELEASE` to `v0.2.0`. The workflow checks the exact tag and
-the workspace version. Verify the draft's five downloads against
+Only unsigned stable builds include Setup. The existing signing policies
+cover the programs and MSI. Before adding Setup to a signed release, sign
+the bootstrapper application and MSI, build the bundle, detach and sign
+the Burn engine, reattach it and sign the final bundle. Verify the inner
+and outer signatures before computing checksums. Until then, signed builds
+omit Setup and the updater offers the release page. An asset digest checks
+the download against GitHub's metadata and cannot establish publisher identity.
+
+## Unsigned releases
+
+For an explicitly approved unsigned release, leave `KILN_SIGNING` unset
+and set the repository variable `KILN_UNSIGNED_RELEASE` to that exact tag
+(for example, `v0.2.1`). The workflow checks the tag and workspace version.
+Verify all six downloads, including the Setup EXE, against
 `SHA256SUMS.txt` and confirm the unsigned warning before publishing.
 Clear the exception after the draft is built, including if the release is
 abandoned. Leave it unset for subsequent releases.

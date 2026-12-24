@@ -3,23 +3,20 @@ a format in the side pane, and the new file is saved next to the original.
 
 ## What's new
 
-In Kiln, right-click selected files and choose **Workflows…** to save steps,
-such as converting photos to JPG and resizing them. Preview the results,
-reorder the steps, or pin the workflow to the drag-wheel. Kiln asks before
-discarding unsaved changes. **Manage...** lets you restore an earlier version.
+Moving from 0.1.0 or 0.2.0? Download the installer below, finish your
+conversions and quit Kiln. If Kiln is in the system tray, right-click
+its icon and choose **Quit Kiln**. Run the installer over your existing
+copy. Your settings and workflows stay in place. Setup shows elapsed time
+while Windows checks the installer. This can take a few minutes.
 
-- **Fit selection to size...** keeps a group of files under one total size.
-  If saving stops partway through, **Retry unfinished** uses the space left
-  after the files already saved.
-- **Watch folder** applies a workflow to new files. Folder rules you choose
-  to remember start paused when you reopen Kiln.
-- **History and results** shows what was saved. You can copy, drag or undo
-  unchanged results from this session. Saving history on this PC is optional.
-- The workflow dialogs and file pickers follow Kiln's theme and Windows
-  Text size. Choose **Browse in Windows** for other locations.
+For future updates, go to **Settings > About > Check for updates**.
+When a verified Setup download is available, Kiln asks before downloading
+it and again before opening it. Kiln checks the size and SHA-256 against
+GitHub's release information. Portable copies use the release page.
 
 ## Downloads
 
+SETUP_LINE
 - **Kiln-VERSION-x64.msi** installs Kiln for everyone on the PC. It adds a
   Start menu entry, puts `kiln` on PATH and adds Kiln to Open with.
 - **Kiln-VERSION-x64-portable.zip** runs from a folder without installing:
@@ -27,9 +24,9 @@ discarding unsaved changes. **Manage...** lets you restore an earlier version.
 
 SIGNED_LINE
 
-- `SHA256SUMS.txt` lists the SHA-256 hashes of the five downloads. In the
+- `SHA256SUMS.txt` lists the SHA-256 hashes of the downloads. In the
   download folder, run `Get-FileHash .\Kiln-VERSION-x64.msi -Algorithm SHA256`
-  in PowerShell, substituting the ZIP name if needed. If the hash differs
+  in PowerShell, substituting the file name if needed. If the hash differs
   from the matching line in `SHA256SUMS.txt`, do not run the download.
 - `Kiln-VERSION-source.zip` is the source of this release, and
   `Kiln-VERSION-ffmpeg-source.zip` is the source of the FFmpeg build it

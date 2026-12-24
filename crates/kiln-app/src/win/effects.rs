@@ -98,7 +98,15 @@ pub(super) enum Effect {
         then: Answer<bool>,
     },
     /// Open Kiln's releases page.
-    OpenReleases,
+    OpenReleases {
+        then: Answer<bool>,
+    },
+    /// Download Kiln's installer, or open it, on a thread of its own. The
+    /// answer is whether the thread started.
+    Update {
+        work: Box<updates::Work>,
+        then: Answer<bool>,
+    },
     /// Open Explorer at `folder` with `files` selected.
     ShowInFolder {
         folder: PathBuf,
@@ -174,7 +182,7 @@ impl Effect {
                 | Effect::Open { .. }
                 | Effect::OpenText { .. }
                 | Effect::OpenDownload { .. }
-                | Effect::OpenReleases
+                | Effect::OpenReleases { .. }
                 | Effect::ShowInFolder { .. }
                 | Effect::Recycle { .. }
         )
@@ -211,7 +219,8 @@ impl Effect {
             Effect::RunInConsole { .. } => "run in console",
             Effect::OpenText { .. } => "open as text",
             Effect::OpenDownload { .. } => "open download page",
-            Effect::OpenReleases => "open releases page",
+            Effect::OpenReleases { .. } => "open releases page",
+            Effect::Update { work, .. } => work.name(),
             Effect::ShowInFolder { .. } => "show in folder",
             Effect::Recycle { .. } => "recycle",
             Effect::Clipboard { .. } => "clipboard",
@@ -528,10 +537,8 @@ fn perform(effect: Effect, hwnd: HWND, cell: &AppCell) -> Done {
         Effect::OpenDownload { engine, then } => {
             answered(then, system::open_download_page(hwnd, engine))
         }
-        Effect::OpenReleases => {
-            updates::open_releases_page();
-            None
-        }
+        Effect::OpenReleases { then } => answered(then, updates::open_releases_page()),
+        Effect::Update { work, then } => answered(then, work.start()),
         Effect::ShowInFolder {
             folder,
             files,
@@ -719,7 +726,6 @@ pub(super) mod script {
             | Effect::Foreground
             | Effect::Capture
             | Effect::ReleaseCapture
-            | Effect::OpenReleases
             | Effect::TrayMenu { .. } => return Ok(None),
             _ => {}
         }
@@ -757,6 +763,8 @@ pub(super) mod script {
                 | Effect::RunInConsole { then, .. }
                 | Effect::OpenText { then, .. }
                 | Effect::OpenDownload { then, .. }
+                | Effect::OpenReleases { then }
+                | Effect::Update { then, .. }
                 | Effect::ShowInFolder { then, .. }
                 | Effect::Recycle { then, .. },
                 Reply::Ok(ok),

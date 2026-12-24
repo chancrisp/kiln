@@ -1,0 +1,15 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Stable across bundle upgrades. The MSI keeps its own original UpgradeCode. -->
+  <Bundle Name="Kiln" Manufacturer="Chandler Crisp" Version="$(Version)"
+          UpgradeCode="01a2a86b-c7c1-7d50-b554-8fceb413870f" Compressed="yes"
+          IconSourceFile="$(Icon)" HelpUrl="https://github.com/chancrisp/kiln/blob/main/SUPPORT.md"
+          AboutUrl="https://github.com/chancrisp/kiln">
+    <BootstrapperApplication SourceFile="$(UI)\KilnSetup.exe">
+      <Payload SourceFile="$(UI)\WixToolset.BootstrapperApplicationApi.dll" />
+      <Payload SourceFile="$(UI)\mbanative.dll" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage Id="KilnMsi" SourceFile="$(Installer)" Vital="yes" Visible="no" />
+    </Chain>
+  </Bundle>
+</Wix>

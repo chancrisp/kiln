@@ -781,7 +781,7 @@ pub fn open_text(hwnd: HWND, file: &Path) -> bool {
 
 /// Windows' system folder (`C:\Windows\System32`), from
 /// `GetSystemDirectoryW`. None if Windows didn't give a full path.
-fn system_dir() -> Option<PathBuf> {
+pub(super) fn system_dir() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = vec![0u16; 260];
