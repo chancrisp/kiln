@@ -73,35 +73,44 @@ fn ffmpeg(args: &[&str], out: &Path) {
 /// Ten seconds of 640x480 H.264 at 30 fps with AAC sound: long enough for a
 /// re-encode to report progress several times.
 fn long_source(dir: &Path) -> PathBuf {
+    // Encode once per test binary. Each test still owns an independent
+    // file, including tests that truncate or otherwise damage their copy.
+    static SOURCE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     let out = dir.join("long.mp4");
-    ffmpeg(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=640x480:rate=30:duration=10",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=10",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "28",
-            "-g",
-            "30",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-shortest",
-        ],
-        &out,
-    );
+    let bytes = SOURCE.get_or_init(|| {
+        let source = tempfile::tempdir().unwrap();
+        let out = source.path().join("long.mp4");
+        ffmpeg(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=640x480:rate=30:duration=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=10",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "28",
+                "-g",
+                "30",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-shortest",
+            ],
+            &out,
+        );
+        std::fs::read(out).unwrap()
+    });
+    std::fs::write(&out, bytes).unwrap();
     out
 }
 

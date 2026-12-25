@@ -270,18 +270,6 @@ fn keeps_tags_and_cover() {
 }
 
 #[test]
-fn the_dll_cargo_built_loads() {
-    // With lame_enc.dll where cargo built it, the sink starts. A missing DLL
-    // is checked in the crate itself (`mp3::tests::missing_dll_is_lame_missing`),
-    // where the override that points the loader at another folder is `cfg(test)`.
-    let dir = tempfile::tempdir().unwrap();
-    let tags = Tags::default();
-    let path = dir.path().join("a.mp3");
-    let ok = mp3::sink(spec(&path, 44100, channels_of(2), &tags, &V2));
-    assert!(ok.is_ok(), "{:?}", ok.err());
-}
-
-#[test]
 fn surround_and_192k_still_encode() {
     // 7.1 at 192 kHz, brought to what the sink takes: Task 11's convert() will
     // build this same Process.

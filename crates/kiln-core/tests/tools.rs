@@ -662,21 +662,21 @@ fn a_photo_is_made_smaller_to_the_size_asked() {
 fn the_size_a_photo_will_come_to_is_worked_out_without_writing_anything() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("big.jpg");
-    jpeg_with(&input, &grainy(2400, 1600), 1, None, 96);
+    jpeg_with(&input, &grainy(1200, 800), 1, None, 96);
     let size = size_of(&input);
     let before = fs::read(&input).unwrap();
     let kiln = Kiln::new();
     let cancel = CancelToken::new();
 
     let n = kiln
-        .smaller_size(&input, &sized(&dir, 1_000_000, None, false), &cancel)
+        .smaller_size(&input, &sized(&dir, 250_000, None, false), &cancel)
         .unwrap();
-    assert!((700_001..=1_000_000).contains(&n), "{n} bytes");
+    assert!((175_001..=250_000).contains(&n), "{n} bytes");
     // The same as the tool makes.
     let out = run_with(
         Tool::Smaller,
         std::slice::from_ref(&input),
-        &sized(&dir, 1_000_000, None, false),
+        &sized(&dir, 250_000, None, false),
         &dir,
     )
     .unwrap();
@@ -700,7 +700,7 @@ fn the_size_a_photo_will_come_to_is_worked_out_without_writing_anything() {
     let stopped = CancelToken::new();
     stopped.cancel();
     let err = kiln
-        .smaller_size(&input, &sized(&dir, 500_000, None, false), &stopped)
+        .smaller_size(&input, &sized(&dir, 125_000, None, false), &stopped)
         .unwrap_err();
     assert!(matches!(err, Error::Cancelled), "{err:?}");
 
@@ -1117,17 +1117,17 @@ fn a_pdf_of_text_out_of_reach_saves_nothing_and_says_how_small_it_can_get() {
 fn the_size_a_pdf_will_come_to_is_worked_out_without_writing_anything() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("scan.pdf");
-    pdfs::scan_pdf(&input, 3, 1200, 1600);
+    pdfs::scan_pdf(&input, 3, 600, 800);
     let kiln = Kiln::new();
     let cancel = CancelToken::new();
     let n = kiln
-        .smaller_size(&input, &sized(&dir, 1_000_000, None, false), &cancel)
+        .smaller_size(&input, &sized(&dir, 250_000, None, false), &cancel)
         .unwrap();
-    assert!(n <= 1_000_000, "{n} bytes");
+    assert!(n <= 250_000, "{n} bytes");
     let out = run_with(
         Tool::Smaller,
         std::slice::from_ref(&input),
-        &sized(&dir, 1_000_000, None, false),
+        &sized(&dir, 250_000, None, false),
         &dir,
     )
     .unwrap();

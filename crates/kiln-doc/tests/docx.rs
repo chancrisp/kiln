@@ -7,7 +7,6 @@ mod common;
 use std::path::PathBuf;
 
 use common::{everything, para, text, tiny_png};
-use kiln_doc::limits::{MAX_BLOCKS, MAX_TABLE_CELLS};
 use kiln_doc::model::{Align, Block, Document, Inline, Style};
 use kiln_doc::normalise::normalise;
 use kiln_doc::read::read;
@@ -772,22 +771,6 @@ fn a_hostile_deep_document_is_refused_without_a_crash() {
     assert!(matches!(
         read(&package(&body, &[]), "docx", None, &no_cancel),
         Err(Error::Damaged(_))
-    ));
-}
-
-#[test]
-#[ignore = "builds a document part of about 66 MB and takes tens of seconds; the caps are tested small in the reader's own tests"]
-fn caps_on_blocks_and_cells_stop_the_read_at_full_size() {
-    let body = p("x").repeat(MAX_BLOCKS + 1);
-    assert!(matches!(
-        read(&package(&body, &[]), "docx", None, &no_cancel),
-        Err(Error::TooLarge(_))
-    ));
-    let cells = "<w:tc><w:p/></w:tc>".repeat(MAX_TABLE_CELLS + 1);
-    let body = format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>");
-    assert!(matches!(
-        read(&package(&body, &[]), "docx", None, &no_cancel),
-        Err(Error::TooLarge(_))
     ));
 }
 

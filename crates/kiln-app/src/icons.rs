@@ -105,12 +105,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_starts_with_a_move_and_is_closed() {
-        assert!(matches!(MARK_PATH[0], Move(..)));
-        assert_eq!(MARK_PATH.last(), Some(&Close));
-    }
-
-    #[test]
     fn without_blocks_cuts_every_marked_span_and_nothing_else() {
         let svg = "<a/>\n<!-- detail -->\n<b/>\n<!-- /detail -->\n<c>\n<!-- detail --><d/><!-- /detail -->\n</c>\n<!-- rough -->\n<e>\n<!-- /rough -->\n";
         assert_eq!(

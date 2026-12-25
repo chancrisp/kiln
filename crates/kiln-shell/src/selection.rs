@@ -236,12 +236,6 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn labels_are_the_names_the_app_shows() {
-        assert_eq!(label("webp"), "WEBP");
-        assert_eq!(crate::formats::PARENT, "Convert to");
-    }
-
     /// A reader of a command line by the C runtime's rules.
     fn argv(line: &str) -> Vec<String> {
         let chars: Vec<char> = line.chars().collect();

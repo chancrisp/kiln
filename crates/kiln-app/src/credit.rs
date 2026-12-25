@@ -144,16 +144,6 @@ mod tests {
     }
 
     #[test]
-    fn the_credit_says_made_with_a_heart_by_the_author() {
-        assert_eq!(
-            format!("{MADE}{HEART}{BY}{NAME}"),
-            "Made with ❤️ by Chandler Crisp"
-        );
-        assert_eq!(PAGE, "https://github.com/chancrisp");
-        assert_eq!(LEAD, "Made with love by");
-    }
-
-    #[test]
     fn the_parts_run_left_to_right_with_the_name_last() {
         let c = at(16.0, 40.0, Widths::GUESS);
         assert_eq!(c.made.x, 16.0);

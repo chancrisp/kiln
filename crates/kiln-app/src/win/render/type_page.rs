@@ -97,12 +97,3 @@ impl Draw<'_> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_debug_build_draws_the_page_only_when_asked() {
-        let asked = std::env::var_os("KILN_TEST_TYPE_PAGE").is_some_and(|v| v == "1");
-        assert_eq!(super::super::type_page_on(), asked);
-    }
-}

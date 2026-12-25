@@ -227,7 +227,10 @@ pub fn assert_converted(path: &Path, from: Option<&str>, ext: &str) {
     let ctx = path.display();
     let from_ext = from.unwrap_or("");
     let external = EXTERNAL.contains(&from_ext);
-    let kind = from.and_then(|f| kiln_core::Registry::builtin().format(f).map(|f| f.kind));
+    // The pair matrix validates over a thousand outputs against the same formats.toml.
+    static REGISTRY: std::sync::LazyLock<kiln_core::Registry> =
+        std::sync::LazyLock::new(kiln_core::Registry::builtin);
+    let kind = from.and_then(|f| REGISTRY.format(f).map(|f| f.kind));
     let from_sheet = kind == Some(kiln_core::Kind::Spreadsheet);
     let silent_source = matches!(from_ext, "gif" | "apng");
     match ext {

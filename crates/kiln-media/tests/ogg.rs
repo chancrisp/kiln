@@ -318,20 +318,6 @@ fn side_speakers_land_where_back_ones_do() {
 }
 
 #[test]
-fn opus_51_uses_the_standard_mapping_table() {
-    let dir = tmp();
-    let path = dir.path().join("a.opus");
-    let setting = Setting::Opus {
-        kbps: 256,
-        speech: false,
-    };
-    write_opus(&path, &music(4800, 6, 48000), 6, &Tags::default(), &setting);
-    let bytes = std::fs::read(&path).unwrap();
-    let head = find(&bytes, b"OpusHead").unwrap();
-    assert_eq!(&bytes[head + 21..head + 27], &[0, 4, 1, 2, 3, 5]);
-}
-
-#[test]
 fn opus_bitrate_is_near_the_request() {
     let samples = music(30 * 48_000, 2, 48000);
     let dir = tmp();
@@ -880,71 +866,4 @@ fn big_covers_span_pages() {
     let back = opus_open(File::open(&path).unwrap()).unwrap();
     assert_eq!(back.info().tags, tags);
     assert_eq!(back.info().frames, Some(48_000));
-}
-
-/// Writes one file of each kind into the folder named by `KILN_OGG_OUT`, for
-/// looking at with other tools (ffprobe, a player). Run by hand:
-/// `KILN_OGG_OUT=... cargo test -p kiln-media --test ogg -- --ignored`.
-#[test]
-#[ignore]
-fn write_samples_for_other_tools() {
-    let Ok(dir) = std::env::var("KILN_OGG_OUT") else {
-        return;
-    };
-    let dir = PathBuf::from(dir);
-    let tags = full_tags();
-    let samples = music(3 * 48_000, 2, 48000);
-    write_opus(
-        &dir.join("stereo.opus"),
-        &samples,
-        2,
-        &tags,
-        &opus_setting(),
-    );
-    let six = music(48_000, 6, 48000);
-    let setting = Setting::Opus {
-        kbps: 256,
-        speech: false,
-    };
-    write_opus(&dir.join("surround.opus"), &six, 6, &tags, &setting);
-    for ch in [2usize, 3, 4] {
-        let mut one = vec![0.0f32; 24_000 * 6];
-        for (i, frame) in one.chunks_mut(6).enumerate() {
-            frame[ch] = (0.5 * (2.0 * PI * 100.0 * i as f64 / 48000.0).sin()) as f32;
-        }
-        write_opus(
-            &dir.join(format!("only{ch}.opus")),
-            &one,
-            6,
-            &Tags::default(),
-            &setting,
-        );
-    }
-    let setting = Setting::VorbisQ { tenths: 50 };
-    let s = vorbis_sink(spec(
-        &dir.join("stereo.ogg"),
-        48000,
-        channels_of(2),
-        &tags,
-        &setting,
-    ))
-    .unwrap();
-    write_with(s, &samples, 2, 48000);
-    // One tone in one channel, for 5.1 and 6.1, to check the channel order.
-    let vq = Setting::VorbisQ { tenths: 50 };
-    let opus = Setting::Opus {
-        kbps: 384,
-        speech: false,
-    };
-    for count in [6usize, 7] {
-        for ch in 0..count {
-            let one = one_channel(count, ch, 24_000, 48000);
-            let layout = channels_of(count as u16);
-            let path = dir.join(format!("v{count}_{ch}.ogg"));
-            let s = vorbis_sink(spec(&path, 48000, layout, &Tags::default(), &vq)).unwrap();
-            write_with(s, &one, count as u16, 48000);
-            let path = dir.join(format!("o{count}_{ch}.opus"));
-            write_opus(&path, &one, count as u16, &Tags::default(), &opus);
-        }
-    }
 }

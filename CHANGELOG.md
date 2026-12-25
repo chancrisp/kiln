@@ -6,6 +6,10 @@ All notable changes to Kiln are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- CI checks the release build size in parallel with the Windows tests.
+
 ## [0.2.3] - 2026-12-24
 
 ### Fixed

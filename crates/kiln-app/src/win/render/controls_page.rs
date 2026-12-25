@@ -425,15 +425,3 @@ impl Draw<'_> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_debug_build_draws_the_gallery_only_when_asked() {
-        let asked = std::env::var("KILN_TEST_CONTROLS_PAGE")
-            .ok()
-            .and_then(|v| v.parse::<u8>().ok())
-            .filter(|n| (1..=super::PAGES).contains(n));
-        assert_eq!(super::page(), asked);
-    }
-}

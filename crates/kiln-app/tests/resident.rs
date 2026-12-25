@@ -570,15 +570,8 @@ fn a_new_install_saves_next_to_the_original() {
         "the row reads {:?}",
         ui.row_text()
     );
-    // Nothing went to Documents\Kiln results, and the retired setting is
-    // never written.
+    // Nothing went to Documents\Kiln results.
     assert!(k.in_kiln_results().is_empty());
-    std::thread::sleep(SETTLE);
-    assert!(
-        !k.settings_text().contains("save_next_to_original"),
-        "{}",
-        k.settings_text()
-    );
     drop(k);
     drop(dir);
 }

@@ -310,13 +310,14 @@ fn every_bitrate_and_mode_encodes() {
     ];
     for (mask, acmod, lfeon) in modes {
         let count = mask.count_ones() as u16;
-        let samples = music(RATE as usize / 2, count as usize);
+        let frames = RATE as usize / 10;
+        let samples = music(frames, count as usize);
         for kbps in [192, 384, 640] {
             let path = dir.join(format!("m{mask:x}_{kbps}.ac3"));
             encode(&path, &samples, count, mask, kbps);
             let bytes = std::fs::read(&path).unwrap();
             let headers = check_frames(&bytes);
-            assert_eq!(headers.len(), (24_000 + 256usize).div_ceil(1536));
+            assert_eq!(headers.len(), (frames + 256).div_ceil(1536));
             for h in headers {
                 assert_eq!(h, Header { kbps, acmod, lfeon }, "mask {mask:#x}");
             }
@@ -456,7 +457,9 @@ mod decoded {
 
     /// The lag (0..max) at which `got` best lines up with `want`.
     fn best_lag(want: &[f32], got: &[f32], max: usize) -> usize {
-        let len = want.len().min(got.len()).saturating_sub(max);
+        // Only alignment needs a search. Use the first 8192 samples to
+        // locate the delay, then measure SNR over all four seconds.
+        let len = want.len().min(got.len()).saturating_sub(max).min(8192);
         let c = |lag: usize| -> f64 {
             let (mut dot, mut energy) = (0.0f64, 0.0f64);
             for n in 0..len {
@@ -467,7 +470,9 @@ mod decoded {
             dot / energy.sqrt().max(1e-12)
         };
         (0..max)
-            .max_by(|&a, &b| c(a).partial_cmp(&c(b)).unwrap())
+            .map(|lag| (lag, c(lag)))
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .map(|(lag, _)| lag)
             .unwrap()
     }
 

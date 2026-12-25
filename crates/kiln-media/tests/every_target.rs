@@ -265,7 +265,7 @@ const STEREO: Channels = Channels {
 fn cancel_removes_the_partial_file() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("long.wav");
-    write_wav(&input, 20, STEREO, 44_100);
+    write_wav(&input, 4, STEREO, 44_100);
     for t in [
         Target::Wav,
         Target::Flac,
@@ -333,21 +333,21 @@ fn an_error_removes_the_partial_file_and_an_existing_output_is_kept() {
 #[test]
 fn fit_under_result_is_under() {
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("minute.wav");
-    write_wav(&input, 60, STEREO, 44_100);
-    const MB: u64 = 1_000_000;
+    let input = dir.path().join("fit.wav");
+    write_wav(&input, 15, STEREO, 44_100);
+    const BUDGET: u64 = 250_000;
     for t in [Target::Opus, Target::Mp3] {
         let out = dir.path().join(format!("fit.{}", t.ext()));
         let tune = Tune {
-            fit_bytes: Some(MB),
+            fit_bytes: Some(BUDGET),
             ..Tune::default()
         };
         convert(&input, &out, t, Preset::High, &tune, &mut |_| {}, &|| false)
             .unwrap_or_else(|e| panic!("{t:?}: {e}"));
         let size = std::fs::metadata(&out).unwrap().len();
-        assert!(size <= MB, "{t:?}: {size} bytes");
+        assert!(size <= BUDGET, "{t:?}: {size} bytes");
         // And it used the room: not far under.
-        assert!(size >= MB * 7 / 10, "{t:?}: only {size} bytes");
+        assert!(size >= BUDGET * 7 / 10, "{t:?}: only {size} bytes");
     }
     // Below the format's floor, the answer is TooSmall and no file is made.
     let out = dir.path().join("tiny.mp3");

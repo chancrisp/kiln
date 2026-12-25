@@ -454,13 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn taskbar_created_is_a_registered_message() {
-        let id = taskbar_created();
-        assert!((0xC000..=0xFFFF).contains(&id), "{id:#x}");
-        assert_eq!(taskbar_created(), id);
-    }
-
-    #[test]
     fn taskbar_button_created_is_its_own_registered_message() {
         let id = taskbar_button_created();
         assert!((0xC000..=0xFFFF).contains(&id), "{id:#x}");

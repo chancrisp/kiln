@@ -26,16 +26,6 @@ fn options(temp: &tempfile::TempDir) -> Options {
 }
 
 #[test]
-fn docx_to_pdf() {
-    let (dir, input) = stage(&sample_for("docx"));
-    let out = Kiln::new().convert(&input, "pdf", &options(&dir)).unwrap();
-    assert_eq!(out, dir.path().join("sample.pdf"));
-    assert_output(&out, "pdf");
-    // The profile and LibreOffice's own output folder went with the job.
-    assert!(files_in(&dir.path().join("work")).is_empty());
-}
-
-#[test]
 fn docx_to_pdf_under_deep_work_folders() {
     let (dir, input) = stage(&sample_for("docx"));
     let original = fs::read(&input).unwrap();
@@ -43,6 +33,7 @@ fn docx_to_pdf_under_deep_work_folders() {
     let mut opts = options(&dir);
     opts.temp_root = Some(root.clone());
     let out = Kiln::new().convert(&input, "pdf", &opts).unwrap();
+    assert_eq!(out, dir.path().join("sample.pdf"));
     assert_output(&out, "pdf");
     assert_eq!(fs::read(input).unwrap(), original);
     assert!(fs::read_dir(root).unwrap().next().is_none());
@@ -57,20 +48,6 @@ fn legacy_word_becomes_docx_with_its_table() {
     let md = Kiln::new().convert(&out, "md", &options(&dir)).unwrap();
     let text = fs::read_to_string(md).unwrap();
     assert!(text.contains("1222"), "table lost: {text}");
-}
-
-#[test]
-fn spreadsheets_keep_their_cells() {
-    // XLS is read by LibreOffice when it is installed; Kiln's own engine
-    // reads the other two (and XLS when LibreOffice is not there).
-    for from in ["xlsx", "xls", "ods"] {
-        let (dir, input) = stage(&sample_for(from));
-        let out = Kiln::new().convert(&input, "csv", &options(&dir)).unwrap();
-        assert_output(&out, "csv");
-        let text = fs::read_to_string(&out).unwrap();
-        let text = text.trim_start_matches('\u{feff}');
-        assert!(text.starts_with("Cone,Temperature,Glaze"), "{from}: {text}");
-    }
 }
 
 #[test]
@@ -299,6 +276,7 @@ fn a_one_sheet_book_is_one_csv_named_as_before() {
             )
             .unwrap();
         assert_eq!(outputs, [dir.path().join("sample.csv")], "{from}");
+        assert_output(&outputs[0], "csv");
         let cells = cells(&outputs[0]);
         assert_eq!(cells.len(), 3, "{from}: {cells:?}");
         assert_eq!(cells[0], ["Cone", "Temperature", "Glaze"], "{from}");

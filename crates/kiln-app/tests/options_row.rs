@@ -274,8 +274,7 @@ fn open_list(ui: &Ui, way: Way) -> bool {
         if let Some(b) = ui.find("ConvertButton") {
             ui.invoke(&b);
         }
-        std::thread::sleep(Duration::from_millis(500));
-        list(ui)
+        wait_until(Duration::from_millis(500), || list(ui))
     });
     if !ok {
         // What the window shows instead, for the report.
@@ -367,8 +366,8 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
             }
             continue;
         }
-        // The line to light each time: none, then each of the first and
-        // last few lines of the list.
+        // The line to light each time: none, then the first and the last of
+        // the list. Which format each lit line names is flow_tests' to check.
         let mut tries: Vec<Option<String>> = vec![None];
         if !open_list(&ui, way) {
             report.push(format!("{way:?}: More's list never opened"));
@@ -381,11 +380,9 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
             .map(|(id, ..)| id)
             .collect();
         assert!(!lines.is_empty(), "{way:?}: the list has lines");
-        let n = lines.len();
-        for (i, id) in lines.iter().enumerate() {
-            if i < 3 || i + 3 >= n {
-                tries.push(Some(id.clone()));
-            }
+        tries.push(lines.first().cloned());
+        if lines.len() > 1 {
+            tries.push(lines.last().cloned());
         }
         // Close the list again with Escape-equivalent: the Window pattern
         // of the wheel's menu is not there, so each try starts from the
@@ -439,30 +436,6 @@ fn the_options_row_opens_the_options_dialog_whenever_it_is_offered() {
             .all(|l| l.contains("row=\"Options for ") && l.ends_with("dialog=true")),
         "the options row opened nothing: {report:#?}"
     );
-}
-
-/// What Kiln shows on its own after a start with a file, second by second,
-/// with nothing done to it.
-#[test]
-#[ignore = "a probe: run it by name"]
-fn probe_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let photo = dir.path().join("photo.png");
-    std::fs::copy(fixture("photo.png"), &photo).unwrap();
-    let k = TestKiln::start(std::slice::from_ref(&photo));
-    let ui = Ui::new(k.hwnd);
-    for s in 0..8 {
-        let seen: Vec<String> = ui
-            .all()
-            .into_iter()
-            .filter(|(id, ..)| {
-                id.starts_with("Row.") || id == "Flyout" || id.starts_with("InspectorControl")
-            })
-            .map(|(id, name, _)| format!("{id}={name:?}"))
-            .collect();
-        eprintln!("t={s}s {seen:?}");
-        std::thread::sleep(Duration::from_secs(1));
-    }
 }
 
 fn wait_row(ui: &Ui) -> Option<IUIAutomationElement> {

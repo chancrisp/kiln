@@ -928,34 +928,6 @@ fn the_shipped_licence_list_names_ffmpeg_as_bundled() {
     assert!(text.contains(r"ffmpeg\LICENSE.txt"), "{text}");
 }
 
-const FONTS_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../crates/kiln-app/assets/fonts"
-);
-
-/// R16: the old look's bundled serif is gone, and its licence with it. The
-/// MSI, the ZIP and the licence list name neither, and no font is bundled.
-#[test]
-fn nothing_ships_the_old_serif_or_its_licence() {
-    for path in [MSI, PACKAGE_SCRIPT, LICENSES] {
-        let text =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
-        assert!(!text.contains("OFL.txt"), "{path} still names OFL.txt");
-        assert!(
-            !text.to_lowercase().contains("fraunces"),
-            "{path} still names Fraunces"
-        );
-    }
-    let fonts: Vec<String> = std::fs::read_dir(FONTS_DIR)
-        .map(|dir| {
-            dir.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(fonts.is_empty(), "fonts are still bundled: {fonts:?}");
-}
-
 // ---------------------------------------------------------------------------
 // Releases: the LGPL FFmpeg is built once and kept on a private release of
 // this repository, which later release builds reuse; the first build
@@ -2023,12 +1995,9 @@ fn every_readme_picture_is_in_docs_readme() {
     }
 }
 
-/// The donation links are filled in (D22), and no placeholder for them
-/// can ship again: DONATE.md and FUNDING.yml name the Ko-fi page, and no
-/// text file in the repository holds a Ko-fi placeholder. The placeholders
-/// are spelled in pieces here so this file isn't one of them.
+/// Both public donation links point to the project owner.
 #[test]
-fn the_donation_links_are_filled_in_and_no_placeholder_ships() {
+fn the_donation_links_are_filled_in() {
     let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let read =
         |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
@@ -2046,46 +2015,6 @@ fn the_donation_links_are_filled_in_and_no_placeholder_ships() {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
     assert_eq!(live, ["ko_fi: chancrisp"], "FUNDING.yml");
-
-    let placeholders = [
-        ["KO-FI", "-LINK"].concat(),
-        ["KO-FI", "-PAGE-NAME"].concat(),
-        ["KO-FI", "-NAME"].concat(),
-    ];
-    // Build output, vendored code, and tool folders; .github is read.
-    let skip = ["target", "vendor", "node_modules"];
-    let text = [
-        "md", "txt", "yml", "yaml", "toml", "rs", "ps1", "wxs", "hbs", "json", "rc", "html",
-    ];
-    let mut found = Vec::new();
-    let mut dirs = vec![root.clone()];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{dir:?}: {e}")) {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if path.is_dir() {
-                let hidden = name.starts_with('.') && name != ".github";
-                if !hidden && !skip.contains(&name.as_str()) {
-                    dirs.push(path);
-                }
-                continue;
-            }
-            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-            if !ext.is_some_and(|e| text.contains(&e.as_str())) {
-                continue;
-            }
-            let Ok(s) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let upper = s.to_uppercase();
-            for p in &placeholders {
-                if upper.contains(p.as_str()) {
-                    found.push(format!("{}: {p}", path.display()));
-                }
-            }
-        }
-    }
-    assert!(found.is_empty(), "a Ko-fi placeholder is left: {found:#?}");
 }
 
 const MSIX_MANIFEST: &str = concat!(

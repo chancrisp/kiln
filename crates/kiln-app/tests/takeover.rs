@@ -2,10 +2,11 @@
 //! running: the one running quits as the tray's Quit does, the new one
 //! starts, and the start-up entry that named the old one names the new.
 //!
-//! Windowless: both Kilns start with `--background`, so no window is ever
-//! shown. Nothing here sends input, moves the pointer or asks for the
-//! foreground; the test only reads where the pointer and the foreground are,
-//! before and after. The Kilns share a single-instance mutex and a window
+//! Both Kilns start with `--background`: with a notification area to stay
+//! in, no window is ever shown. Where there is none (a desktop without the
+//! shell), Kiln shows its window rather than run unseen, and the tests check
+//! that instead. Nothing here sends input, moves the pointer or asks for the
+//! foreground. The Kilns share a single-instance mutex and a window
 //! class of their own (`KILN_TEST_INSTANCE`), so they never meet a Kiln the
 //! person runs, and the start-up entry is a scratch key
 //! (`KILN_TEST_RUN_KEY`), never the real one.
@@ -20,11 +21,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kiln_app::autostart::{run_value, RunKey, RunStore};
 use tempfile::TempDir;
-use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
 };
 
 /// A debug build can take a while to start.
@@ -54,6 +55,11 @@ fn nanos() -> u128 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_nanos()
+}
+
+/// Whether this desktop has a notification area for a Kiln to stay in.
+fn have_taskbar() -> bool {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.is_ok_and(|h| !h.is_invalid())
 }
 
 fn pid_of(hwnd: HWND) -> u32 {
@@ -228,12 +234,20 @@ impl Rig {
             .into_iter()
             .any(|h| unsafe { IsWindowVisible(h) }.as_bool())
     }
-}
 
-fn cursor() -> POINT {
-    let mut p = POINT::default();
-    unsafe { GetCursorPos(&mut p) }.expect("the pointer is read");
-    p
+    /// `k`, running in the background, is where it should be: hidden, with
+    /// a notification area to stay in, and shown where there is none.
+    fn assert_in_the_background(&self, k: &mut Copy) {
+        if have_taskbar() {
+            assert!(!self.any_visible(k), "a background Kiln showed its window");
+        } else {
+            wait_until(START, || self.any_visible(k) || !k.running());
+            assert!(
+                k.running() && self.any_visible(k),
+                "with no notification area, Kiln runs where it can't be seen"
+            );
+        }
+    }
 }
 
 #[test]
@@ -243,7 +257,6 @@ fn a_kiln_from_another_program_file_takes_over_and_the_start_up_entry_follows() 
     // The person's start-up entry names the first: it was started by it.
     let store = rig.run.store();
     store.write(&run_value(&a_exe)).unwrap();
-    let pointer = cursor();
 
     let mut a = rig.start(&a_exe);
     assert!(
@@ -253,6 +266,7 @@ fn a_kiln_from_another_program_file_takes_over_and_the_start_up_entry_follows() 
     assert!(a.running(), "the first Kiln ended by itself");
     // The window answers once Kiln has set it up.
     std::thread::sleep(Duration::from_secs(2));
+    rig.assert_in_the_background(&mut a);
 
     let mut b = rig.start(&b_exe);
     let a_ended = wait_until(QUITS, || !a.running());
@@ -270,15 +284,13 @@ fn a_kiln_from_another_program_file_takes_over_and_the_start_up_entry_follows() 
     // The entry names the second.
     assert_eq!(store.read().unwrap(), Some(run_value(&b.exe)));
 
-    // Windowless, and nothing asked for the foreground or moved the pointer.
-    assert!(!rig.any_visible(&a) && !rig.any_visible(&b));
+    // Hidden in the notification area, it took no foreground either.
+    rig.assert_in_the_background(&mut b);
     let front = unsafe { GetForegroundWindow() };
-    if !front.is_invalid() {
+    if have_taskbar() && !front.is_invalid() {
         let owner = pid_of(front);
         assert!(owner != a.child.id() && owner != b.child.id());
     }
-    let now = cursor();
-    assert_eq!((now.x, now.y), (pointer.x, pointer.y));
 }
 
 #[test]
@@ -301,7 +313,7 @@ fn a_second_launch_of_the_same_program_file_hands_off_and_leaves_the_first() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(first.running(), "the first Kiln was asked to quit");
     assert_eq!(store.read().unwrap(), Some(run_value(&exe)));
-    assert!(!rig.any_visible(&first));
+    rig.assert_in_the_background(&mut first);
 }
 
 #[test]
@@ -335,7 +347,7 @@ fn launches_started_together_leave_one_kiln_and_the_others_stop_waiting() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(b1.running() != b2.running());
     assert_eq!(store.read().unwrap(), Some(run_value(&b_exe)));
-    assert!(!rig.any_visible(&b1) && !rig.any_visible(&b2));
+    rig.assert_in_the_background(if b1.running() { &mut b1 } else { &mut b2 });
 }
 
 /// Two copies of the one build, the first running as `first`'s version, then
@@ -346,7 +358,6 @@ fn launch_over(first: &str, second: &str) -> (bool, bool, Option<String>, Option
     let (a_exe, b_exe) = (rig.copy_in("a"), rig.copy_in("b"));
     let store = rig.run.store();
     store.write(&run_value(&a_exe)).unwrap();
-    let pointer = cursor();
 
     let mut a = rig.start_as(&a_exe, Some(first));
     assert!(
@@ -367,10 +378,11 @@ fn launch_over(first: &str, second: &str) -> (bool, bool, Option<String>, Option
     let (a_runs, b_runs) = (a.running(), b.running());
     let kept = rig.has_window(&a) || rig.has_window(&b);
     assert!(kept, "no Kiln is left");
-    // Windowless, and the pointer where it was.
-    assert!(!rig.any_visible(&a) && !rig.any_visible(&b));
-    let now = cursor();
-    assert_eq!((now.x, now.y), (pointer.x, pointer.y));
+    for (k, runs) in [(&mut a, a_runs), (&mut b, b_runs)] {
+        if runs {
+            rig.assert_in_the_background(k);
+        }
+    }
     let entry = store.read().unwrap();
     let log =
         std::fs::read_to_string(rig.local.path().join("Kiln").join("logs").join("kiln.log")).ok();

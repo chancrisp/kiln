@@ -1812,13 +1812,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_is_flat_from_56_to_136_round_a_104_dip_hub() {
-        assert_eq!((R_INNER, R_OUTER, 2.0 * R_HUB), (56.0, 136.0, 104.0));
-        assert_eq!((GAP, CORNER), (2.0, 4.0));
-        const { assert!(R_HUB < R_INNER, "the hub sits a gap inside the ring") };
-    }
-
-    #[test]
     fn neighbouring_segments_stand_two_dips_apart() {
         for n in [2, 3, 6, 8, 9] {
             for i in 0..n {

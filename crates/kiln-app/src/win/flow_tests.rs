@@ -4569,7 +4569,9 @@ fn donate_opens_the_donate_page() {
     assert_eq!(script::ran(), ["open"]);
     assert_eq!(
         opened.borrow().as_deref(),
-        Some(std::path::Path::new(settings_page::DONATE_PAGE))
+        Some(std::path::Path::new(
+            "https://github.com/chancrisp/kiln/blob/main/DONATE.md"
+        ))
     );
 }
 
@@ -4592,7 +4594,7 @@ fn opens_pages(opens: bool) -> Rc<RefCell<Vec<PathBuf>>> {
 fn the_credit_link_opens_the_authors_page_by_click_key_and_ui_automation() {
     let rig = empty_rig();
     let opened = opens_pages(true);
-    let page = PathBuf::from(crate::credit::PAGE);
+    let page = PathBuf::from("https://github.com/chancrisp");
     let link = rig.app(|app| app.credit().expect("the empty window shows it").name);
     let (x, y) = (link.x + link.w / 2.0, link.y + link.h / 2.0);
     // A press that slides off does nothing; a click opens the page.

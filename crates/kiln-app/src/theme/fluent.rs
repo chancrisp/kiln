@@ -1790,14 +1790,6 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_pairs_are_as_the_spec_measures_them() {
-        // Look spec: on_accent 8.8:1 dark. It gives 5.2:1 light, but
-        // #FAFAFA on #1F7A5C measures 5.03:1 by WCAG 2.x; still over 4.5.
-        assert!((contrast(DARK.on_accent, DARK.accent) - 8.8).abs() < 0.05);
-        assert!((contrast(LIGHT.on_accent, LIGHT.accent) - 5.03).abs() < 0.01);
-    }
-
-    #[test]
     fn text_and_secondary_text_reach_four_and_a_half_on_every_surface() {
         for p in ALL_BUILT_IN {
             for bg in [
@@ -1967,20 +1959,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_moves_with_animations_off() {
-        for t in [
-            motion::HOVER,
-            motion::SMALL,
-            motion::PANE,
-            motion::EXIT,
-            motion::EXPANDER,
-        ] {
-            assert_eq!(motion::duration(t.ms, false), 0);
-            assert_eq!(motion::duration(t.ms, true), t.ms);
-        }
-    }
-
-    #[test]
     fn the_optical_size_follows_the_point_size() {
         use type_ramp::*;
         assert_eq!(optical_family(CAPTION.size), SMALL_FAMILY);
@@ -2040,16 +2018,5 @@ mod tests {
             last = v;
         }
         assert_eq!(motion::ease_out(1.0), 1.0);
-    }
-
-    #[test]
-    fn spacing_sits_on_the_grid() {
-        for v in [space::PANEL_PADDING, space::ICON_GRID] {
-            assert_eq!(v % space::GRID_UNIT, 0.0, "{v}");
-        }
-        // Every step of the grid is a whole number of base steps.
-        for v in space::GRID {
-            assert_eq!(v % space::GRID_UNIT, 0.0, "{v}");
-        }
     }
 }

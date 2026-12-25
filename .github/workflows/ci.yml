@@ -110,27 +110,46 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --no-fail-fast
 
-      # The dialog test loads the compiled resources from the matching exe.
-      # Keep its private windows invisible and its captures on this runner.
+      # The app integration tests above already built the matching exe.
+      # Keep the same workspace features so Cargo can reuse the test binaries.
       - name: Check workflow dialogs with enlarged text
         shell: pwsh
         env:
           KILN_TEST_TEXT_SCALE: "1.5"
         run: |
-          cargo build --locked -p kiln-app -j 2
-          if ($LASTEXITCODE -ne 0) { throw "The app build failed." }
+          if (!(Test-Path target/debug/kiln-app.exe)) { throw "Missing app resources." }
           $folder = Join-Path $env:RUNNER_TEMP ("kiln-dialogs-" + [guid]::NewGuid().ToString("N"))
           $env:KILN_WORKFLOW_PROOF = (New-Item -ItemType Directory -Path $folder).FullName
-          $report = cargo test --locked -p kiln-app --lib -j 2 win::workflows::controls::built_workflow_dialog -- --exact --ignored --test-threads=1 2>&1 | Out-String
+          $report = cargo test --locked --workspace --lib -j 2 win::workflows::controls::built_workflow_dialog -- --exact --ignored --test-threads=1 2>&1 | Out-String
           $report
-          if ($LASTEXITCODE -ne 0 -or $report -notmatch '1 passed; 0 failed') {
+          if ($LASTEXITCODE -ne 0 -or $report -notmatch '\b1 passed; 0 failed') {
             throw "The compiled workflow dialog test did not pass."
           }
+
+  # The optimized build shares no test binaries. Run it alongside the
+  # debug checks and keep the same size gate on PRs and release tags.
+  size:
+    name: Release build size
+    runs-on: windows-latest
+    steps:
+      - name: Limit parallelism for dry runs
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          "CARGO_BUILD_JOBS=2", "CMAKE_BUILD_PARALLEL_LEVEL=2" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install the pinned Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Release build size
         shell: pwsh
         run: |
-          cargo build --release -p kiln-app -p kiln-cli
+          cargo build --locked --release -p kiln-app -p kiln-cli
+          if ($LASTEXITCODE -ne 0) { throw "The release build failed." }
           $app = Get-Item target/release/kiln-app.exe
           "kiln-app.exe is {0:N2} MB" -f ($app.Length / 1MB)
           # 44 MB: the 0.1.0 build with Kiln's own document and video

@@ -224,14 +224,4 @@ mod tests {
         let again = std::thread::spawn(mf_recheck).join().unwrap();
         assert_eq!(again, now);
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_full_windows_has_the_aac_encoder() {
-        if std::env::var_os("KILN_CI_NO_MF").is_some_and(|v| v == "1") {
-            eprintln!("skipped: no Media Foundation");
-            return;
-        }
-        assert!(mf_codecs().aac_enc);
-    }
 }

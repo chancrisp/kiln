@@ -72,16 +72,6 @@ fn markdown_to_docx_and_back() {
 }
 
 #[test]
-fn a_document_to_pdf_is_a_pdf() {
-    for ext in ["md", "html", "txt", "csv", "epub"] {
-        let (dir, input) = stage(&sample_for(ext));
-        let out = Kiln::new().convert(&input, "pdf", &options(&dir)).unwrap();
-        assert_eq!(fs::read(&out).unwrap()[..5], *b"%PDF-", "{ext}");
-        assert!(files_in(&dir.path().join("work")).is_empty(), "{ext}");
-    }
-}
-
-#[test]
 fn a_title_comes_from_the_file_name_when_there_is_none() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("Quarterly notes.md");
@@ -141,10 +131,13 @@ fn spreadsheets_convert_among_themselves_and_to_html_and_pdf() {
         ("xlsx", &["ods", "html", "pdf", "csv"][..]),
         ("ods", &["xlsx", "html", "pdf", "csv"][..]),
     ] {
-        for target in targets {
+        for &target in targets {
             let (dir, input) = stage(&sample_for(from));
             let out = kiln.convert(&input, target, &options(&dir)).unwrap();
             assert_converted(&out, Some(from), target);
+            if target == "pdf" {
+                assert!(files_in(&dir.path().join("work")).is_empty(), "{from}");
+            }
         }
     }
 }
@@ -162,6 +155,9 @@ fn every_document_pair_between_kilns_types_converts() {
                 .convert(&input, to, &options(&dir))
                 .unwrap_or_else(|e| panic!("{from} to {to}: {e}"));
             assert_converted(&out, Some(from), to);
+            if to == "pdf" {
+                assert!(files_in(&dir.path().join("work")).is_empty(), "{from}");
+            }
         }
     }
 }
@@ -233,40 +229,6 @@ fn an_svg_picture_reaches_the_docx_as_a_png() {
     let has = |needle: &[u8]| zip.windows(needle.len()).any(|w| w == needle);
     assert!(has(b"word/media/"), "the picture is in the file");
     assert!(!has(b".svg"), "no SVG is left in the file");
-}
-
-#[test]
-fn a_pdfs_bullets_reach_the_docx_as_a_list() {
-    // A PDF that LibreOffice made, with a title, a heading, emphasis, a list
-    // of three bullets set in the Symbol font, and a table. Kiln keeps its
-    // text only, but the bullets are real ones and make a list.
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("trip-plan.pdf");
-    fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/trip-plan.pdf"),
-        &input,
-    )
-    .unwrap();
-    let docx = Kiln::new().convert(&input, "docx", &options(&dir)).unwrap();
-    let doc = kiln_doc::read_document(&docx, "docx", &|| false).unwrap();
-    let list = doc
-        .blocks
-        .iter()
-        .find_map(|b| match b {
-            kiln_doc::model::Block::List { ordered, items } => Some((ordered.is_none(), items)),
-            _ => None,
-        })
-        .expect("the bullets make a list");
-    assert!(list.0, "a bulleted list");
-    assert_eq!(list.1.len(), 3);
-    let bytes = fs::read(&docx).unwrap();
-    let mut zip = kiln_doc::zipped::Archive::open(&bytes).unwrap();
-    let xml = String::from_utf8(zip.read("word/document.xml").unwrap().unwrap()).unwrap();
-    // No private-use character is left for Word to show as a box.
-    assert!(
-        !xml.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)),
-        "a private-use character reached the document"
-    );
 }
 
 /// The title, heading, emphasis and bullets of `trip-plan.pdf`, read back from
@@ -351,6 +313,16 @@ fn a_pdfs_headings_emphasis_and_list_reach_the_docx_odt_and_rtf() {
         let out = Kiln::new().convert(&input, to, &options(&dir)).unwrap();
         let doc = kiln_doc::read_document(&out, to, &|| false).unwrap();
         check_trip_plan_structure(&doc);
+        if to == "docx" {
+            let bytes = fs::read(&out).unwrap();
+            let mut zip = kiln_doc::zipped::Archive::open(&bytes).unwrap();
+            let xml = String::from_utf8(zip.read("word/document.xml").unwrap().unwrap()).unwrap();
+            // No private-use character is left for Word to show as a box.
+            assert!(
+                !xml.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)),
+                "a private-use character reached the document"
+            );
+        }
     }
 }
 

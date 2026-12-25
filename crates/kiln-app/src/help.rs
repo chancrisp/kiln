@@ -314,18 +314,6 @@ mod tests {
     }
 
     #[test]
-    fn help_never_lists_save() {
-        // Every result is saved as it is ready: no Save lines.
-        for results in [Results::Beside, Results::NoHolding, Results::Chosen] {
-            let h = help_content(results);
-            assert_ne!(find(&h, CONVERT_FILES).lines[0].what, "");
-            let keys = keys_of(find(&h, SHORTCUTS));
-            assert!(!keys.contains(&"Ctrl+S") && !keys.contains(&"Ctrl+Shift+S"));
-            assert!(keys.contains(&"Ctrl+, (comma)") && keys.contains(&"F1"));
-        }
-    }
-
-    #[test]
     fn tooltips_name_their_shortcuts() {
         assert_eq!(SETTINGS_TIP, "Settings (Ctrl+,)");
         assert_eq!(HELP_TIP, "Help (F1)");

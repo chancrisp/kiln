@@ -24,7 +24,7 @@ use std::process::Command;
 use windows::core::Interface;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, MFVideoTransferMatrix_BT2020_10, MFVideoTransferMatrix_BT601, MF_MT_YUV_MATRIX,
+    IMF2DBuffer, MFVideoTransferMatrix_BT2020_10, MF_MT_YUV_MATRIX,
 };
 
 // ---------------------------------------------------------------------------
@@ -96,6 +96,14 @@ fn card(codec: VCodec, choice: EncoderChoice) -> Option<kiln_media::video::D3d> 
     encoder_adapter(codec, choice).and_then(d3d_for)
 }
 
+// Share the hardware encoder across tests without overlapping sessions.
+// Software-only encodes and file checks can still run in parallel.
+static CARD_ENCODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn reserve_card() -> std::sync::MutexGuard<'static, ()> {
+    CARD_ENCODER.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Decodes `src` (on the encoder's card, as the job does), encodes it with
 /// `plan` and `choice`, and writes it to `out` as an MP4. Each decoded frame
 /// is pushed and let go at once. `loops` plays the source that many times,
@@ -119,6 +127,7 @@ fn encode_into(
     loops: u32,
     c: Container,
 ) -> Result<Encoded, MediaError> {
+    let _card = (choice != EncoderChoice::Processor).then(reserve_card);
     let d3d = card(plan.codec, choice);
     let mut enc = VideoEncoder::new(plan, choice, d3d.as_ref())?;
     let mut packets = Vec::new();
@@ -934,9 +943,9 @@ fn hdr_to_sdr_colour_on_the_processor_is_the_cards() {
 /// What Microsoft's video processor makes in software from `f` (decoded in
 /// memory, its picture the whole frame, with the attributes `colour` set on
 /// its type): NV12 BT.709 in limited range, the same size, written into a
-/// buffer that held `fill` before. From PQ BT.2020 Kiln doesn't take this
+/// zeroed buffer. From PQ BT.2020 Kiln doesn't take this
 /// YUV output (Task 10c): its luma is whole, its chroma isn't written.
-fn software_processor_nv12(f: &Frame, fill: u8, colour: &[(GUID, u32)]) -> Planes {
+fn software_processor_nv12(f: &Frame, colour: &[(GUID, u32)]) -> Planes {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     let (w, h) = (f.format.width, f.format.height);
@@ -985,7 +994,7 @@ fn software_processor_nv12(f: &Frame, fill: u8, colour: &[(GUID, u32)]) -> Plane
         let buffer = MFCreateMemoryBuffer(size).unwrap();
         let mut p = std::ptr::null_mut();
         buffer.Lock(&mut p, None, None).unwrap();
-        std::ptr::write_bytes(p, fill, size as usize);
+        std::ptr::write_bytes(p, 0, size as usize);
         buffer.Unlock().unwrap();
         let sample = MFCreateSample().unwrap();
         sample.AddBuffer(&buffer).unwrap();
@@ -1012,33 +1021,6 @@ fn software_processor_nv12(f: &Frame, fill: u8, colour: &[(GUID, u32)]) -> Plane
             uv: bytes[w * h..w * h * 3 / 2].to_vec(),
         }
     }
-}
-
-/// Task 10c's root cause, kept to run by hand: Microsoft's video processor
-/// in software, from a 10-bit PQ frame to NV12 BT.709, writes the luma and
-/// leaves every chroma byte as the buffer held it (here 77). Kiln goes
-/// through RGB instead (`Detour`). Should this ever fail, Windows has
-/// changed and the detour may no longer be needed.
-#[test]
-#[ignore = "a probe of Windows' video processor, not of Kiln"]
-fn the_software_processor_leaves_a_ten_bit_pictures_chroma_alone() {
-    if common::no_mf() {
-        return;
-    }
-    let src = video("hevc10_hdr.mp4");
-    if !decodes(&src) {
-        return;
-    }
-    let mut r = Reader::open(File::open(&src).unwrap(), ReadMode::Decoded { d3d: None }).unwrap();
-    let f = r.next_frame().unwrap().expect("a frame");
-    assert_eq!(f.format.pixel, Pixel::P010);
-    let out = software_processor_nv12(&f, 77, &PQ_MATRIX);
-    assert!(out.uv.iter().all(|&b| b == 77), "the chroma was written");
-    let changed = out.y.iter().filter(|&&b| b != 77).count();
-    assert!(
-        changed > out.y.len() * 9 / 10,
-        "the luma: {changed} written"
-    );
 }
 
 /// An 8-bit clip of testsrc2 at half its RGB levels (inside every gamut
@@ -1086,36 +1068,6 @@ const BT601: (&str, &str) = (
     "m=170m:p=170m",
     "colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m",
 );
-
-/// Task 10c, round 2: Microsoft's video processor in software, from an
-/// 8-bit picture tagged BT.601 (SMPTE 170M) to NV12 BT.709, copies the
-/// samples as they are: the matrix and primaries aren't converted, so the
-/// picture is then read as BT.709 in the wrong colours. Kiln goes through
-/// RGB instead (`needs_detour`). Should this ever fail, Windows has changed.
-#[test]
-#[ignore = "a probe of Windows' video processor, not of Kiln"]
-fn the_software_processor_copies_bt601_samples_unconverted() {
-    if common::no_mf() || !ffmpeg_ready() {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let Some((src, bt709)) = half_clip(dir.path(), "bt601", BT601.0, BT601.1) else {
-        eprintln!("skipped: FFmpeg has no libx264 or zscale");
-        return;
-    };
-    let mut r = Reader::open(File::open(&src).unwrap(), ReadMode::Decoded { d3d: None }).unwrap();
-    let f = r.next_frame().unwrap().expect("a frame");
-    // SAFETY: plain attribute reads.
-    let stated = unsafe { f.format.media_type.GetUINT32(&MF_MT_YUV_MATRIX) }.ok();
-    assert_eq!(stated, Some(MFVideoTransferMatrix_BT601.0 as u32));
-    let out = blocks(&software_processor_nv12(&f, 0, &[]));
-    drop(f);
-    drop(r);
-    let source = blocks(&first_frame(&src));
-    assert_eq!(worst(&out, &source), [0.0; 3], "the samples were changed");
-    let off = worst(&out, &bt709);
-    assert!(off.iter().any(|&d| d > 8.0), "BT.709 is only {off:?} away");
-}
 
 /// Task 10c, round 2: an 8-bit source tagged BT.601 (SMPTE 170M or
 /// BT.470 BG, as SD and PAL video is) is written as BT.709 on the
@@ -1199,7 +1151,7 @@ fn neutral_blocks_keep_their_brightness_on_the_processor() {
     }
     let mut r = Reader::open(File::open(&src).unwrap(), ReadMode::Decoded { d3d: None }).unwrap();
     let f = r.next_frame().unwrap().expect("a frame");
-    let reference = software_processor_nv12(&f, 0, &PQ_MATRIX);
+    let reference = software_processor_nv12(&f, &PQ_MATRIX);
     drop(f);
     drop(r);
     let source = first_frame(&src);
@@ -1280,7 +1232,7 @@ fn an_8bit_bt2020_source_on_the_processor_keeps_its_colour() {
         let mut r =
             Reader::open(File::open(&src).unwrap(), ReadMode::Decoded { d3d: None }).unwrap();
         let f = r.next_frame().unwrap().expect("a frame");
-        blocks(&software_processor_nv12(&f, 0, &[]))
+        blocks(&software_processor_nv12(&f, &[]))
     };
     let mut pictures = Vec::new();
     for choice in [EncoderChoice::Processor, EncoderChoice::GraphicsCard] {
@@ -1737,6 +1689,7 @@ fn dropping_a_hardware_encoder_mid_stream_is_safe() {
     if common::no_mf() {
         return;
     }
+    let _card = reserve_card();
     let mut ran = false;
     for (codec, name) in [(VCodec::Hevc, "hevc.mp4"), (VCodec::H264, "h264.mp4")] {
         let Some(d3d) = card(codec, EncoderChoice::GraphicsCard) else {
@@ -1829,7 +1782,8 @@ fn packets_keep_the_frames_times_on_every_path() {
                     eprintln!("skipped {codec:?} {choice:?}: {e}");
                     continue;
                 }
-                r => r.unwrap(),
+                Err(e) => panic!("{codec:?} {choice:?} {name}: {e}"),
+                Ok(encoded) => encoded,
             };
             let mut got: Vec<(i64, i64)> = e.packets.iter().map(|p| (p.pts, p.duration)).collect();
             got.sort();
@@ -1936,6 +1890,7 @@ fn hdr_is_kept_only_with_a_cards_processor() {
         bit_depth: 10,
         ..plan_for(&src, &tune_of(VCodec::Hevc, VideoSetting::Quality(80)))
     };
+    let _card = reserve_card();
     let mut enc = VideoEncoder::new(&ten, EncoderChoice::Automatic, None).unwrap();
     let mut r = Reader::open(File::open(&src).unwrap(), ReadMode::Decoded { d3d: None }).unwrap();
     let mut packets = Vec::new();

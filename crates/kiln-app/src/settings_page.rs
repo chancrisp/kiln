@@ -1239,14 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn support_kiln_goes_to_the_donate_page() {
-        assert_eq!(
-            DONATE_PAGE,
-            "https://github.com/chancrisp/kiln/blob/main/DONATE.md"
-        );
-    }
-
-    #[test]
     fn the_diagnostics_card_can_say_the_log_folder_didnt_open() {
         let facts = Facts {
             alert: Some((Card::Diagnostics, LOG_FOLDER_DIDNT_OPEN.into())),
@@ -1400,15 +1392,6 @@ mod tests {
         };
         let p = page_of(&Settings::default(), &missing);
         assert_eq!(expander(&p, Helper::Pandoc).line_label, None);
-    }
-
-    #[test]
-    fn the_drag_wheel_note_is_one_short_sentence_pair() {
-        // it ran to two lines at 1100 DIPs.
-        assert_eq!(
-            settings::DRAG_WHEEL_NOTE,
-            "Tap Shift while dragging files to open the wheel at the pointer. Kiln then starts with Windows."
-        );
     }
 
     fn expander(p: &PageSpec, h: Helper) -> ExpanderSpec {

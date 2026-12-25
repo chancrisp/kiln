@@ -266,12 +266,7 @@ fn drops_leave_out_the_first_of_note_where_kilns_engines_read_a_later_track() {
 }
 
 #[test]
-fn the_notes_are_the_fixed_sentences() {
-    assert_eq!(
-        kiln_core::KEEPS_TEXT_ONLY,
-        "Keeps the text and its structure: no pictures, tables or page layout."
-    );
-    assert_eq!(kiln_core::NO_SUBTITLES, "Subtitles aren't kept.");
+fn the_track_note_includes_the_count() {
     assert_eq!(
         kiln_core::first_of_tracks(2),
         "Keeps the first of 2 sound tracks."

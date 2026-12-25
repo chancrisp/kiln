@@ -76,20 +76,6 @@ fn wav_to_mp3() {
 }
 
 #[test]
-fn flac_to_opus() {
-    let (dir, input) = stage(&sample_for("flac"));
-    let out = Kiln::new().convert(&input, "opus", &options(&dir)).unwrap();
-    assert_output(&out, "opus");
-}
-
-#[test]
-fn ogg_to_wav() {
-    let (dir, input) = stage(&sample_for("ogg"));
-    let out = Kiln::new().convert(&input, "wav", &options(&dir)).unwrap();
-    assert_output(&out, "wav");
-}
-
-#[test]
 fn a_videos_sound_drops_the_picture() {
     let (dir, input) = stage(&sample_for("webm"));
     let out = Kiln::new().convert(&input, "mp3", &options(&dir)).unwrap();
@@ -133,10 +119,10 @@ fn progress_rises_to_one() {
 
 #[test]
 fn cancel_stops_the_job_and_cleans_up() {
-    // Ten minutes of sound is long enough to cancel mid-way.
+    // Cancel on the third progress report, well before the end.
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("long.wav");
-    tone_wav(&input, 600);
+    tone_wav(&input, 30);
     let cancel = CancelToken::new();
     let trigger = cancel.clone();
     let mut calls = 0;

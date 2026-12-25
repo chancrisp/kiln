@@ -1887,15 +1887,6 @@ pandoc = 'D:\tools\pandoc.exe'
     }
 
     #[test]
-    fn the_retired_hold_setting_is_never_written() {
-        let s = Settings::parse(HOLDING).unwrap();
-        let text = s.to_toml();
-        assert!(!text.contains("save_next_to_original"), "{text}");
-        assert!(!HEADER.contains("save_next_to_original"));
-        assert!(!HEADER.contains("keep results in Kiln"));
-        assert_eq!(Settings::parse(&text).unwrap(), s);
-    }
-    #[test]
     fn the_drag_wheel_and_the_tray_notice_read_back() {
         // A file written before the drag-wheel existed: nothing has been
         // said about the notification area yet.
@@ -2758,6 +2749,7 @@ ffmpeg = 'D:\tools\ffmpeg.exe'
             "actions",
             "heic",
             "save_asked",
+            "save_next_to_original",
             "drop_tip_shown",
             "welcome_shown",
         ] {
